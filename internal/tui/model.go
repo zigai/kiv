@@ -2,6 +2,7 @@ package tui
 
 import (
 	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
 	"time"
@@ -23,7 +24,12 @@ const (
 	keyZoomOut       = 0.8
 	panStepCells     = 6.0
 	finePanStepCells = 1.0
-	statusDuration   = 2500 * time.Millisecond
+	statusDuration   = 2200 * time.Millisecond
+
+	frameMarginX = 2 // left border (1) + right border (1)
+	frameMarginY = 3 // top border (1) + footer (1) + bottom border (1)
+	canvasInsetX = 1 // 0-based col where canvas begins
+	canvasInsetY = 1 // 0-based row where canvas begins
 )
 
 // Options configures the Bubble Tea viewer session.
@@ -64,6 +70,8 @@ type Model struct {
 	cellH       int
 	width       int
 	height      int
+	homeDir     string
+	styles      uiStyles
 
 	loader func(string) (*media.Image, error)
 	opener func(string) error
@@ -109,6 +117,8 @@ func NewModel(opts Options) Model {
 		}
 	}
 
+	home, _ := os.UserHomeDir()
+
 	return Model{
 		paths:        opts.Paths,
 		index:        idx,
@@ -118,6 +128,8 @@ func NewModel(opts Options) Model {
 		passthrough:  opts.Passthrough,
 		cellW:        opts.CellW,
 		cellH:        opts.CellH,
+		homeDir:      home,
+		styles:       defaultStyles(),
 		loader:       loader,
 		opener:       opener,
 		cache:        make(map[int]*cachedImage),
@@ -161,21 +173,27 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case openResultMsg:
 		if msg.err != nil {
-			return m, m.setStatus("Open failed: " + msg.err.Error())
+			return m, m.setStatus("open failed: " + msg.err.Error())
 		}
 
-		return m, m.setStatus("Opened externally")
+		return m, m.setStatus("opened")
 
 	case tea.MouseWheelMsg:
 		if m.showHelp || m.activeID == 0 {
 			return m, nil
 		}
 
+		cx := msg.X - canvasInsetX
+		cy := msg.Y - canvasInsetY
+		if cx < 0 || cy < 0 || cx >= m.canvasCols() || cy >= m.canvasRows() {
+			return m, nil
+		}
+
 		switch msg.Button {
 		case tea.MouseWheelUp:
-			m.vp.ZoomBy(wheelZoomIn, msg.X, msg.Y)
+			m.vp.ZoomBy(wheelZoomIn, cx, cy)
 		case tea.MouseWheelDown:
-			m.vp.ZoomBy(wheelZoomOut, msg.X, msg.Y)
+			m.vp.ZoomBy(wheelZoomOut, cx, cy)
 		default:
 			return m, nil
 		}
@@ -187,7 +205,9 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 
-		if msg.Button == tea.MouseLeft && msg.Y < m.canvasRows() {
+		cx := msg.X - canvasInsetX
+		cy := msg.Y - canvasInsetY
+		if msg.Button == tea.MouseLeft && cx >= 0 && cy >= 0 && cx < m.canvasCols() && cy < m.canvasRows() {
 			m.dragging = true
 			m.dragLastX = msg.X
 			m.dragLastY = msg.Y
@@ -354,7 +374,7 @@ func (m Model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			m.compareIndex = m.index
 			m.compareSet = true
 
-			return m, m.setStatus("Compare anchor: " + filepath.Base(m.paths[m.index]))
+			return m, m.setStatus("anchor: " + filepath.Base(m.paths[m.index]))
 		}
 
 	case "space", " ", "b":
@@ -366,7 +386,7 @@ func (m Model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 
 			return m, tea.Batch(
 				tea.Raw(kitty.CopyTextOSC52(path, m.passthrough)),
-				m.setStatus("Copied path"),
+				m.setStatus("copied path"),
 			)
 		}
 
@@ -473,7 +493,7 @@ func (m *Model) showCurrentImage(syncVP bool, prevVP viewport.State) tea.Cmd {
 	}
 
 	if !m.showHelp {
-		seq.WriteString(kitty.Place(m.activeID, placementID, m.vp.Placement(), m.passthrough))
+		seq.WriteString(kitty.Place(m.activeID, placementID, m.offsetPlacement(), m.passthrough))
 	}
 
 	if seq.Len() == 0 {
@@ -511,12 +531,20 @@ func (m *Model) evictOldestUpload(keepIdx int) uint32 {
 	return evictedID
 }
 
+func (m Model) offsetPlacement() viewport.Placement {
+	p := m.vp.Placement()
+	p.DstCol += canvasInsetX
+	p.DstRow += canvasInsetY
+
+	return p
+}
+
 func (m Model) emitCurrentPlacement() tea.Cmd {
 	if m.activeID == 0 || m.showHelp {
 		return nil
 	}
 
-	seq := kitty.Place(m.activeID, placementID, m.vp.Placement(), m.passthrough)
+	seq := kitty.Place(m.activeID, placementID, m.offsetPlacement(), m.passthrough)
 	if seq == "" {
 		return nil
 	}
@@ -544,25 +572,31 @@ func (m *Model) setStatus(text string) tea.Cmd {
 }
 
 func (m Model) canvasCols() int {
-	return m.width
+	return max(0, m.width-frameMarginX)
 }
 
 func (m Model) canvasRows() int {
-	return max(0, m.height-1)
+	return max(0, m.height-frameMarginY)
 }
 
 func (m Model) View() tea.View {
 	var body string
-	switch {
-	case m.width <= 0 || m.height <= 0:
-		body = ""
-	case m.showHelp:
-		body = m.renderHelp() + "\n" + m.renderFooter()
-	case m.loadErr != "":
-		body = m.renderError() + "\n" + m.renderFooter()
-	default:
-		canvas := strings.Repeat("\n", m.canvasRows())
-		body = canvas + m.renderFooter()
+	if m.width >= 6 && m.height >= 4 {
+		canvasW := m.canvasCols()
+		canvasH := m.canvasRows()
+
+		var canvasLines []string
+		switch {
+		case m.showHelp:
+			canvasLines = m.renderHelpLines(canvasW, canvasH)
+		case m.loadErr != "":
+			canvasLines = m.renderErrorLines(canvasW, canvasH)
+		default:
+			canvasLines = make([]string, canvasH)
+		}
+
+		footerW := max(canvasW-2, 1)
+		body = m.styles.renderFrame(m.width, canvasLines, m.renderFooter(footerW))
 	}
 
 	v := tea.NewView(body)
@@ -572,90 +606,151 @@ func (m Model) View() tea.View {
 	return v
 }
 
-func (m Model) renderFooter() string {
-	barStyle := lipgloss.NewStyle().
-		Background(lipgloss.Color("236")).
-		Foreground(lipgloss.Color("252")).
-		Width(m.width)
-
-	badgeStyle := lipgloss.NewStyle().
-		Background(lipgloss.Color("62")).
-		Foreground(lipgloss.Color("230")).
-		Bold(true).
-		Padding(0, 1)
-
-	var leftParts []string
-	if len(m.paths) > 0 {
-		leftParts = append(leftParts, fmt.Sprintf(" %d/%d", m.index+1, len(m.paths)))
-		leftParts = append(leftParts, filepath.Base(m.paths[m.index]))
-	}
-
-	if entry, ok := m.cache[m.index]; ok {
-		leftParts = append(leftParts, fmt.Sprintf("%dx%d", entry.img.Width, entry.img.Height))
-		zoomLabel := fmt.Sprintf("%d%%", m.vp.ZoomPercent())
-		if m.vp.Fitted {
-			zoomLabel += " fit"
+func (m Model) renderFooter(width int) string {
+	var rightParts []string
+	if m.showHelp {
+		rightParts = append(rightParts, m.styles.pill.Render(" HELP "))
+	} else {
+		if m.compareSet && len(m.paths) >= 2 {
+			rightParts = append(rightParts, m.styles.pill.Render(" CMP "))
 		}
-		leftParts = append(leftParts, zoomLabel)
+		if len(m.paths) > 1 {
+			rightParts = append(rightParts, m.styles.dim.Render(fmt.Sprintf("%d/%d", m.index+1, len(m.paths))))
+		}
+		if entry, ok := m.cache[m.index]; ok {
+			rightParts = append(rightParts, m.styles.muted.Render(fmt.Sprintf("%d×%d", entry.img.Width, entry.img.Height)))
+			zoomStr := fmt.Sprintf("%d%%", m.vp.ZoomPercent())
+			if m.vp.Fitted {
+				rightParts = append(rightParts, m.styles.dim.Render(zoomStr))
+			} else {
+				rightParts = append(rightParts, m.styles.bright.Render(zoomStr))
+			}
+		}
 	}
 
-	if m.compareSet && len(m.paths) >= 2 {
-		leftParts = append(leftParts, badgeStyle.Render("COMPARE"))
+	right := strings.Join(rightParts, "  ")
+	rightW := lipgloss.Width(right)
+	if rightW >= width {
+		return right
 	}
 
-	left := strings.Join(leftParts, "  ")
+	leftBudget := max(width-rightW-2, 0)
+	var left string
 
-	right := "wheel/+/-:zoom  drag/hjkl:pan  1:100%  0:fit  [/]:nav  Space:cmp  o:open  y:copy  ?:help "
-	if m.statusText != "" {
-		right = " " + m.statusText + " "
+	switch {
+	case m.statusText != "":
+		left = m.styles.bright.Render(truncateRight(m.statusText, leftBudget))
+	case len(m.paths) > 0:
+		full := compactPath(m.paths[m.index], m.homeDir)
+		trimmed := truncateLeft(full, leftBudget)
+		// Highlight basename in bright white, keep parent path subtle gray.
+		if slash := strings.LastIndex(trimmed, "/"); slash >= 0 {
+			left = m.styles.dim.Render(trimmed[:slash+1]) + m.styles.bright.Render(trimmed[slash+1:])
+		} else {
+			left = m.styles.bright.Render(trimmed)
+		}
 	}
 
-	avail := m.width - lipgloss.Width(left) - lipgloss.Width(right)
-	if avail < 1 {
-		return barStyle.Render(left)
-	}
+	leftW := lipgloss.Width(left)
+	gap := max(width-leftW-rightW, 1)
 
-	return barStyle.Render(left + strings.Repeat(" ", avail) + right)
+	return left + strings.Repeat(" ", gap) + right
 }
 
-func (m Model) renderError() string {
-	box := lipgloss.NewStyle().
-		Foreground(lipgloss.Color("203")).
-		Padding(1, 2).
-		Render("Failed to load image:\n" + m.loadErr)
-
-	return lipgloss.Place(m.width, m.canvasRows(), lipgloss.Center, lipgloss.Center, box)
-}
-
-func (m Model) renderHelp() string {
-	lines := []string{
-		"kiv — Kitty Image Viewer",
-		"",
-		"Zoom & Pan",
-		"  Mouse wheel / + / -      Zoom in/out (wheel anchors at cursor)",
-		"  Left-drag / hjkl / Arrows Pan when zoomed",
-		"  Shift + hjkl / Arrows    Fine 1-cell pan",
-		"  1                        1:1 native pixel view",
-		"  0 / f                    Fit to window",
-		"",
-		"Gallery & Compare",
-		"  [ / ]  or  p / n         Previous / next image",
-		"  Left / Right (when fit)  Previous / next image",
-		"  Space / b                Toggle before/after (preserves zoom & pan)",
-		"  m                        Mark current image as compare anchor",
-		"",
-		"Actions",
-		"  o                        Open externally (xdg-open / open)",
-		"  y                        Copy image path to clipboard",
-		"  ?                        Toggle this help",
-		"  q / Esc                  Quit",
+func (m Model) renderErrorLines(width, height int) []string {
+	lines := make([]string, height)
+	if height == 0 {
+		return lines
 	}
 
-	box := lipgloss.NewStyle().
-		Border(lipgloss.RoundedBorder()).
-		BorderForeground(lipgloss.Color("63")).
-		Padding(1, 3).
-		Render(strings.Join(lines, "\n"))
+	msg := m.styles.bright.Render("load failed: ") + m.styles.muted.Render(truncateRight(m.loadErr, max(width-16, 1)))
+	lines[height/2] = centerLine(msg, width)
 
-	return lipgloss.Place(m.width, m.canvasRows(), lipgloss.Center, lipgloss.Center, box)
+	return lines
+}
+
+func (m Model) renderHelpLines(width, height int) []string {
+	type binding struct {
+		key  string
+		desc string
+	}
+	type section struct {
+		title string
+		items []binding
+	}
+
+	sections := []section{
+		{
+			title: "Zoom & Pan",
+			items: []binding{
+				{"wheel / + / -", "Zoom in/out (wheel at cursor)"},
+				{"drag / hjkl / arrows", "Pan zoomed image"},
+				{"Shift + hjkl / arrows", "Fine 1-cell pan"},
+				{"1", "1:1 native pixels"},
+				{"0 / f", "Fit to window"},
+			},
+		},
+		{
+			title: "Gallery & Compare",
+			items: []binding{
+				{"[ / ]  or  p / n", "Previous / next image"},
+				{"space / b", "Toggle compare (keeps zoom & pan)"},
+				{"m", "Mark compare anchor"},
+			},
+		},
+		{
+			title: "Actions",
+			items: []binding{
+				{"o", "Open externally"},
+				{"y", "Copy image path"},
+				{"?", "Toggle help"},
+				{"q / esc", "Close"},
+			},
+		},
+	}
+
+	const keyColW = 24
+	var rows []string
+	for si, sec := range sections {
+		if si > 0 {
+			rows = append(rows, "")
+		}
+		rows = append(rows, m.styles.bright.Bold(true).Render(sec.title))
+		for _, item := range sec.items {
+			k := padToWidth(m.styles.helpKey.Render(item.key), keyColW)
+			d := m.styles.muted.Render(item.desc)
+			rows = append(rows, "  "+k+d)
+		}
+	}
+
+	out := make([]string, height)
+	startRow := max((height-len(rows))/2, 0)
+	blockW := 0
+	for _, r := range rows {
+		blockW = max(blockW, lipgloss.Width(r))
+	}
+
+	leftPad := ""
+	if pad := (width - blockW) / 2; pad > 0 {
+		leftPad = strings.Repeat(" ", pad)
+	}
+
+	for i, r := range rows {
+		rowIdx := startRow + i
+		if rowIdx >= height {
+			break
+		}
+		out[rowIdx] = leftPad + r
+	}
+
+	return out
+}
+
+func centerLine(line string, width int) string {
+	w := lipgloss.Width(line)
+	if w >= width {
+		return line
+	}
+
+	return strings.Repeat(" ", (width-w)/2) + line
 }

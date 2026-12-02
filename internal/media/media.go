@@ -8,12 +8,14 @@ import (
 	_ "image/gif"
 	_ "image/jpeg"
 	"image/png"
+	"math"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 
 	_ "golang.org/x/image/bmp"
+	"golang.org/x/image/draw"
 	_ "golang.org/x/image/tiff"
 	_ "golang.org/x/image/webp"
 )
@@ -138,6 +140,26 @@ func Discover(paths []string, includeSiblings bool) ([]string, int, error) {
 	return result, 0, nil
 }
 
+// Dimensions reads only the image header to return pixel width and height.
+func Dimensions(path string) (int, int, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return 0, 0, fmt.Errorf("open %q: %w", path, err)
+	}
+	defer f.Close()
+
+	cfg, _, err := image.DecodeConfig(f)
+	if err != nil {
+		return 0, 0, fmt.Errorf("decode header %q: %w", path, err)
+	}
+
+	if cfg.Width <= 0 || cfg.Height <= 0 {
+		return 0, 0, fmt.Errorf("%w: invalid dimensions %dx%d", ErrUnsupported, cfg.Width, cfg.Height)
+	}
+
+	return cfg.Width, cfg.Height, nil
+}
+
 // Load reads and decodes an image file, producing PNG bytes suitable for Kitty
 // f=100 transmission. Valid PNG files are passed through without re-encoding.
 func Load(path string) (*Image, error) {
@@ -179,6 +201,50 @@ func Load(path string) (*Image, error) {
 		FileSize: int64(len(data)),
 		PNGBytes: pngBytes,
 	}, nil
+}
+
+// Thumbnail decodes an image of any supported format, scales it down to fit
+// within maxDim pixels on its longest side without upscaling, and encodes it
+// as a compact PNG alongside the original image dimensions.
+func Thumbnail(path string, maxDim int) (int, int, []byte, error) {
+	if maxDim <= 0 {
+		return 0, 0, nil, fmt.Errorf("invalid thumbnail size %d", maxDim)
+	}
+
+	f, err := os.Open(path)
+	if err != nil {
+		return 0, 0, nil, fmt.Errorf("open %q: %w", path, err)
+	}
+	defer f.Close()
+
+	img, _, err := image.Decode(f)
+	if err != nil {
+		return 0, 0, nil, fmt.Errorf("decode image %q: %w", path, err)
+	}
+
+	bounds := img.Bounds()
+	origW, origH := bounds.Dx(), bounds.Dy()
+	if origW <= 0 || origH <= 0 {
+		return 0, 0, nil, fmt.Errorf("%w: invalid dimensions %dx%d", ErrUnsupported, origW, origH)
+	}
+
+	out := img
+	if origW > maxDim || origH > maxDim {
+		scale := math.Min(float64(maxDim)/float64(origW), float64(maxDim)/float64(origH))
+		dstW := max(1, int(math.Round(float64(origW)*scale)))
+		dstH := max(1, int(math.Round(float64(origH)*scale)))
+		dst := image.NewNRGBA(image.Rect(0, 0, dstW, dstH))
+		draw.BiLinear.Scale(dst, dst.Bounds(), img, bounds, draw.Over, nil)
+		out = dst
+	}
+
+	var buf bytes.Buffer
+	enc := png.Encoder{CompressionLevel: png.DefaultCompression}
+	if err := enc.Encode(&buf, out); err != nil {
+		return 0, 0, nil, fmt.Errorf("encode thumbnail %q: %w", path, err)
+	}
+
+	return origW, origH, buf.Bytes(), nil
 }
 
 // NaturalCompare compares strings treating embedded unsigned integers

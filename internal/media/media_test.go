@@ -186,3 +186,48 @@ func TestLoadRejectsCorruptFile(t *testing.T) {
 		t.Fatal("expected error loading corrupt image")
 	}
 }
+
+func TestThumbnailDownscalesAndConvertsFormats(t *testing.T) {
+	dir := t.TempDir()
+
+	largePNG := filepath.Join(dir, "large.png")
+	writePNG(t, largePNG, 2000, 1000)
+
+	origW, origH, thumbPNG, err := media.Thumbnail(largePNG, 480)
+	if err != nil {
+		t.Fatalf("thumbnail large png: %v", err)
+	}
+	if origW != 2000 || origH != 1000 {
+		t.Fatalf("orig dims = %dx%d, want 2000x1000", origW, origH)
+	}
+	cfg, err := png.DecodeConfig(bytes.NewReader(thumbPNG))
+	if err != nil {
+		t.Fatalf("decode thumb png: %v", err)
+	}
+	if cfg.Width != 480 || cfg.Height != 240 {
+		t.Fatalf("thumb dims = %dx%d, want 480x240", cfg.Width, cfg.Height)
+	}
+
+	// Small JPEG converts to PNG without upscaling.
+	smallJPG := filepath.Join(dir, "small.jpg")
+	writeJPEG(t, smallJPG, 120, 80)
+
+	origW, origH, jpgThumb, err := media.Thumbnail(smallJPG, 480)
+	if err != nil {
+		t.Fatalf("thumbnail small jpg: %v", err)
+	}
+	if origW != 120 || origH != 80 {
+		t.Fatalf("orig jpg dims = %dx%d, want 120x80", origW, origH)
+	}
+	cfg, err = png.DecodeConfig(bytes.NewReader(jpgThumb))
+	if err != nil {
+		t.Fatalf("decode jpg thumb png: %v", err)
+	}
+	if cfg.Width != 120 || cfg.Height != 80 {
+		t.Fatalf("jpg thumb dims = %dx%d, want 120x80", cfg.Width, cfg.Height)
+	}
+
+	if _, _, _, err := media.Thumbnail(largePNG, 0); err == nil {
+		t.Fatal("expected error for non-positive maxDim")
+	}
+}

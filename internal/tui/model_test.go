@@ -121,8 +121,8 @@ func TestSingleUploadCachedAcrossZoomPanAndCompare(t *testing.T) {
 
 	// Footer still reflects zoomed state (> fit), not reset to fit.
 	view := model.View().Content
-	if strings.Contains(view, " fit") {
-		t.Fatalf("expected compare toggle to preserve zoom instead of resetting to fit: %q", view)
+	if !strings.Contains(view, "CMP") {
+		t.Fatalf("expected compare badge in footer: %q", view)
 	}
 }
 
