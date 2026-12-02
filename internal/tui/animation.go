@@ -5,6 +5,8 @@ import (
 	"time"
 
 	tea "charm.land/bubbletea/v2"
+
+	"github.com/zigai/kiv/internal/kitty"
 )
 
 type animTickMsg struct{ seq uint64 }
@@ -22,19 +24,47 @@ func (v *viewer) animated() bool {
 }
 
 // scheduleFrame replaces any pending tick, so calling it also pauses the timer
-// when playback is off or an overlay covers the image.
+// when playback is off or an overlay covers the image. The timer of a frame that
+// is still being rendered starts once handleFrameUploaded receives it.
 func (v *viewer) scheduleFrame() tea.Cmd {
 	v.animSeq++
 
-	if !v.animPlaying || !v.animated() || v.overlay != overlayNone {
+	if !v.animPlaying || !v.animated() || v.overlay != overlayNone || !v.frameReady() {
 		return nil
 	}
 
 	seq := v.animSeq
-
-	return tea.Tick(v.active.Frames[v.animFrame].Delay, func(time.Time) tea.Msg {
+	tick := tea.Tick(v.active.Frames[v.animFrame].Delay, func(time.Time) tea.Msg {
 		return animTickMsg{seq: seq}
 	})
+
+	return tea.Batch(tick, v.prepareNextFrame())
+}
+
+func (v *viewer) prepareNextFrame() tea.Cmd {
+	key, ok := v.nextFrameKey()
+	lastPlay := v.active.LoopCount > 0 && v.animLoops+1 >= v.active.LoopCount
+
+	if !ok || v.protocol == kitty.ProtocolHalfblock || (key.frame == 0 && lastPlay) {
+		return nil
+	}
+
+	if _, uploaded := v.uploads[key]; uploaded {
+		return nil
+	}
+
+	return v.startFrameUpload(key)
+}
+
+func (v *viewer) nextFrameKey() (uploadKey, bool) {
+	key := v.currentUploadKey()
+	if !v.animated() {
+		return key, false
+	}
+
+	key.frame = (key.frame + 1) % len(v.active.Frames)
+
+	return key, true
 }
 
 func (v *viewer) handleAnimTick(msg animTickMsg) tea.Cmd {

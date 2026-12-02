@@ -31,6 +31,7 @@ type gpuUpload struct {
 	id       uint32
 	lastUse  uint64
 	animated bool
+	unsent   frameUpload // held back until the frame can be placed
 }
 
 // schedulePaint defers the next Kitty placement until Bubble Tea has flushed
@@ -57,11 +58,26 @@ func (v *viewer) handlePaint(msg paintImageMsg) tea.Cmd {
 	v.paintPending = false
 	v.painted = true
 
-	return v.showFrame()
+	// Until the current frame is ready, the one on screen must follow the layout.
+	previous := ""
+	if !v.frameReady() {
+		previous = v.placeSequence()
+	}
+
+	return tea.Sequence(rawCmd(previous), v.showFrame())
+}
+
+func (v *viewer) canPlace() bool {
+	return v.active != nil && v.overlay == overlayNone && !v.paintPending
 }
 
 func (v *viewer) placeSequence() string {
-	if v.activeID == 0 || v.active == nil || v.overlay != overlayNone || v.paintPending {
+	// While the current view is being rendered, the viewport may already describe
+	// an image or rotation other than the one on screen.
+	key := v.currentUploadKey()
+	sameView := v.activeKey.path == key.path && v.activeKey.transform == key.transform
+
+	if v.activeID == 0 || !sameView || !v.canPlace() {
 		return ""
 	}
 
@@ -88,7 +104,8 @@ func (v *viewer) clearCanvas() tea.Cmd {
 	return rawCmd(seq + v.evictUploads())
 }
 
-// showFrame uploads the current frame when needed and places it.
+// showFrame places the current frame, or starts rendering it in the background
+// when the terminal does not have it yet.
 func (v *viewer) showFrame() tea.Cmd {
 	// Kitty keeps separate images for the main and alternate screens, so nothing
 	// may be uploaded before Bubble Tea has switched to the alternate one.
@@ -96,28 +113,27 @@ func (v *viewer) showFrame() tea.Cmd {
 		return nil
 	}
 
-	var seq strings.Builder
-
 	key := v.currentUploadKey()
 
 	upload, ok := v.uploads[key]
 	if !ok {
-		_, pngBytes, err := v.active.Render(key.frame, key.transform, key.bg)
-		if err != nil {
-			return v.failDisplay(err)
-		}
+		return v.startFrameUpload(key)
+	}
 
-		v.nextKittyID++
-		upload = &gpuUpload{id: v.nextKittyID, lastUse: 0, animated: v.active.IsAnimated()}
-		v.uploads[key] = upload
-
-		seq.WriteString(kitty.UploadPNG(upload.id, pngBytes, v.passthrough))
+	// The paint that follows every relayout and closed overlay shows the frame.
+	if !v.canPlace() {
+		return nil
 	}
 
 	v.useClock++
 	upload.lastUse = v.useClock
 	previous := v.activeID
 	v.activeID = upload.id
+	v.activeKey = key
+
+	var seq strings.Builder
+
+	seq.WriteString(upload.takeUnsent())
 
 	// The new frame goes up before the old one comes down to avoid a blank gap.
 	seq.WriteString(v.placeSequence())
@@ -209,14 +225,20 @@ func (v *viewer) deleteUploads(path string) tea.Cmd {
 }
 
 func (v *viewer) deleteUpload(key uploadKey) string {
-	id := v.uploads[key].id
+	upload := v.uploads[key]
 	delete(v.uploads, key)
 
-	if id == v.activeID {
+	if upload.unsent.seq != "" {
+		v.encoder.shared.discard(upload.unsent.shmPath)
+
+		return ""
+	}
+
+	if upload.id == v.activeID {
 		v.activeID = 0
 	}
 
-	return kitty.DeleteImage(id, v.passthrough)
+	return kitty.DeleteImage(upload.id, v.passthrough)
 }
 
 func rawCmd(seq string) tea.Cmd {

@@ -60,7 +60,7 @@ func svgDimensions(s source) (int, int, error) {
 		return 0, 0, err
 	}
 
-	return pngDimensions(pngBytes)
+	return pngDimensions(bytes.NewReader(pngBytes))
 }
 
 func rasterizeSVG(s source) ([]byte, error) {

@@ -32,25 +32,30 @@ type Image struct {
 	FileSize    int64
 	ModTime     time.Time // zero for images loaded from bytes
 	ColorModel  string    // pixel format of the source, such as "YCbCr"
-	HasAlpha    bool      // at least one pixel is not fully opaque
+	HasAlpha    bool      // some pixels may not be fully opaque; PNG alpha channels are not scanned
 	EXIF        EXIF
-	PNGBytes    []byte // untransformed PNG; frame 0 for animations
-	SourceImage image.Image
-	Frames      []Frame // set only for animated images
-	LoopCount   int     // total number of plays; 0 = infinite
+	PNGBytes    []byte      // untransformed PNG; frame 0 for animations
+	SourceImage image.Image // nil when pixels are decoded on demand; use FrameImage
+	Frames      []Frame     // set only for animated images
+	LoopCount   int         // total number of plays; 0 = infinite
 
-	framePNGMu sync.Mutex
+	decodeStill func() (image.Image, error)
+	framePNGMu  sync.Mutex
 }
 
 // Dimensions returns the pixel width and height after EXIF orientation. SVG
 // files report the size they are rasterized at.
 func Dimensions(path string) (int, int, error) {
-	src, err := openSource(path)
-	if err != nil {
-		return 0, 0, err
+	w, h, err := probeDimensions(path)
+	if errors.Is(err, errNeedsWholeFile) {
+		src, openErr := openSource(path)
+		if openErr != nil {
+			return 0, 0, openErr
+		}
+
+		w, h, err = src.dimensions()
 	}
 
-	w, h, err := src.dimensions()
 	if err != nil {
 		return 0, 0, fmt.Errorf("decode header %q: %w", path, err)
 	}
@@ -75,7 +80,7 @@ func DimensionsBytes(data []byte) (int, int, error) {
 
 // Load reads and decodes an image file, producing PNG bytes suitable for Kitty
 // f=100 transmission. PNG files that need no EXIF rotation are passed through
-// without re-encoding.
+// without re-encoding, and their pixels are decoded on first use.
 func Load(path string) (*Image, error) {
 	src, err := openSource(path)
 	if err != nil {
@@ -155,6 +160,10 @@ func openSource(path string) (source, error) {
 }
 
 func (s source) load(displayPath string) (*Image, error) {
+	if img, ok := s.lazyPNG(displayPath); ok {
+		return img, nil
+	}
+
 	pic, err := s.decode(MaxAnimationFrames)
 	if err != nil {
 		return nil, fmt.Errorf("decode image %q: %w", displayPath, err)
@@ -187,8 +196,44 @@ func (s source) load(displayPath string) (*Image, error) {
 		SourceImage: pic.still,
 		Frames:      pic.frames,
 		LoopCount:   pic.loopCount,
+		decodeStill: nil,
 		framePNGMu:  sync.Mutex{},
 	}, nil
+}
+
+func (s source) lazyPNG(displayPath string) (*Image, bool) {
+	if s.format != formatPNG {
+		return nil, false
+	}
+
+	exif := ParseEXIF(s.data)
+	if !orientationTransform(exif.Orientation).IsIdentity() {
+		return nil, false
+	}
+
+	// Damaged or unusual files get a full decode, so errors still surface here.
+	info, ok := inspectPNG(s.data)
+	if !ok {
+		return nil, false
+	}
+
+	return &Image{
+		Path:        displayPath,
+		Width:       info.width,
+		Height:      info.height,
+		Format:      s.format,
+		FileSize:    int64(len(s.data)),
+		ModTime:     time.Time{},
+		ColorModel:  info.colorModel,
+		HasAlpha:    info.hasAlpha,
+		EXIF:        exif,
+		PNGBytes:    s.data,
+		SourceImage: nil,
+		Frames:      nil,
+		LoopCount:   0,
+		decodeStill: lazyPNGDecoder(s.data),
+		framePNGMu:  sync.Mutex{},
+	}, true
 }
 
 func (s source) thumbnail(maxDim int) (int, int, []byte, error) {
@@ -223,9 +268,18 @@ func (s source) thumbnail(maxDim int) (int, int, []byte, error) {
 }
 
 func encodePNG(img image.Image, level png.CompressionLevel) ([]byte, error) {
+	switch img.(type) {
+	case *image.RGBA, *image.NRGBA, *image.RGBA64, *image.NRGBA64,
+		*image.Gray, *image.Gray16, *image.Paletted:
+	default:
+		// The encoder reads other types, such as the YCbCr of every JPEG, through
+		// one allocating At call per pixel and writes them with 16-bit channels.
+		img = toNRGBA(img)
+	}
+
 	var buf bytes.Buffer
 
-	enc := png.Encoder{CompressionLevel: level, BufferPool: nil}
+	enc := png.Encoder{CompressionLevel: level, BufferPool: &pngBufferPool}
 	if err := enc.Encode(&buf, img); err != nil {
 		return nil, fmt.Errorf("encode png: %w", err)
 	}

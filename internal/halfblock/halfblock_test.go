@@ -3,8 +3,12 @@ package halfblock_test
 import (
 	"image"
 	"image/color"
+	"image/color/palette"
 	"image/draw"
 	"math"
+	"math/rand/v2"
+	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -221,5 +225,201 @@ func TestRenderDegenerateInputs(t *testing.T) {
 				t.Fatalf("expected no cells, got %q", joined)
 			}
 		})
+	}
+}
+
+var cellToken = regexp.MustCompile("\x1b\\[([34])8;2;(\\d+);(\\d+);(\\d+)m|▀")
+
+// decodeSubpixels returns the two subpixel rows of an encoded line.
+func decodeSubpixels(t *testing.T, line string) [2][][3]float64 {
+	t.Helper()
+
+	var (
+		rows    [2][][3]float64
+		current [2][3]float64
+	)
+
+	for _, match := range cellToken.FindAllStringSubmatch(line, -1) {
+		if match[0] == "▀" {
+			rows[0] = append(rows[0], current[0])
+			rows[1] = append(rows[1], current[1])
+
+			continue
+		}
+
+		half := strings.Index("34", match[1])
+
+		for c := range 3 {
+			value, err := strconv.ParseUint(match[2+c], 10, 8)
+			if err != nil {
+				t.Fatalf("channel in %q: %v", match[0], err)
+			}
+
+			current[half][c] = float64(value)
+		}
+	}
+
+	return rows
+}
+
+// referenceWeight is the share of source sample j in destination sample i:
+// linear interpolation when enlarging, covered area when shrinking.
+func referenceWeight(i int, j int, src int, dst int) float64 {
+	scale := float64(src) / float64(dst)
+	if scale < 1 {
+		center := min(max((float64(i)+0.5)*scale-0.5, 0), float64(src-1))
+
+		return max(1-math.Abs(center-float64(j)), 0)
+	}
+
+	covered := min(float64(i+1)*scale, float64(j+1)) - max(float64(i)*scale, float64(j))
+
+	return max(covered, 0) / scale
+}
+
+func referenceColor(
+	img image.Image,
+	crop image.Rectangle,
+	p viewport.Placement,
+	col int,
+	sub int,
+	bg color.RGBA,
+) [3]float64 {
+	var sum [4]float64
+
+	for y := range crop.Dy() {
+		for x := range crop.Dx() {
+			weight := referenceWeight(col, x, crop.Dx(), p.DstCols) *
+				referenceWeight(sub, y, crop.Dy(), p.DstRows*2)
+			if weight == 0 {
+				continue
+			}
+
+			r, g, b, a := img.At(crop.Min.X+x, crop.Min.Y+y).RGBA()
+
+			for c, v := range [4]uint32{r, g, b, a} {
+				sum[c] += float64(v>>8) * weight
+			}
+		}
+	}
+
+	uncovered := 1 - sum[3]/255
+
+	return [3]float64{
+		sum[0] + float64(bg.R)*uncovered,
+		sum[1] + float64(bg.G)*uncovered,
+		sum[2] + float64(bg.B)*uncovered,
+	}
+}
+
+func noiseImages() map[string]image.Image {
+	random := rand.New(rand.NewPCG(1, 2))
+	bounds := image.Rect(-3, 5, 37, 45)
+	noise := func(pix []uint8) {
+		for i := range pix {
+			pix[i] = uint8(random.Uint32())
+		}
+	}
+
+	translucent := image.NewNRGBA(bounds)
+	noise(translucent.Pix)
+
+	opaque := image.NewNRGBA(bounds)
+	noise(opaque.Pix)
+
+	for i := 3; i < len(opaque.Pix); i += 4 {
+		opaque.Pix[i] = 255
+	}
+
+	premultiplied := image.NewRGBA(bounds)
+	draw.Draw(premultiplied, bounds, translucent, bounds.Min, draw.Src)
+
+	ycbcr := image.NewYCbCr(bounds, image.YCbCrSubsampleRatio420)
+	noise(ycbcr.Y)
+	noise(ycbcr.Cb)
+	noise(ycbcr.Cr)
+
+	paletted := image.NewPaletted(bounds, palette.WebSafe)
+	for i := range paletted.Pix {
+		paletted.Pix[i] = uint8(random.IntN(len(palette.WebSafe)))
+	}
+
+	inner := bounds.Inset(2)
+
+	return map[string]image.Image{
+		"RGBA":              premultiplied.SubImage(inner),
+		"opaque NRGBA":      opaque.SubImage(inner),
+		"translucent NRGBA": translucent.SubImage(inner),
+		"YCbCr":             ycbcr.SubImage(inner),
+		"Paletted":          paletted.SubImage(inner),
+	}
+}
+
+func TestRenderMatchesReferenceResampling(t *testing.T) {
+	const (
+		canvasCols = 50
+		canvasRows = 30
+		// Exact halves may round either way.
+		tolerance = 0.5 + 1e-9
+	)
+
+	placements := map[string]viewport.Placement{
+		"one pixel span":    {DstCols: 36, DstRows: 18, SrcW: 36, SrcH: 36},
+		"two pixel span":    {DstCols: 18, DstRows: 9, SrcW: 36, SrcH: 36},
+		"integer span":      {DstCols: 12, DstRows: 6, SrcW: 36, SrcH: 36},
+		"fractional span":   {DstCols: 7, DstRows: 5, SrcW: 36, SrcH: 36},
+		"barely shrunk":     {DstCols: 31, DstRows: 17, SrcW: 36, SrcH: 36},
+		"wide span":         {DstCols: 1, DstRows: 1, SrcW: 36, SrcH: 36},
+		"enlarged":          {DstCols: 41, DstRows: 23, SrcX: 4, SrcY: 6, SrcW: 13, SrcH: 9},
+		"enlarged one axis": {DstCols: 45, DstRows: 4, SrcW: 36, SrcH: 36},
+		"cropped": {
+			DstCol:  3,
+			DstRow:  2,
+			DstCols: 5,
+			DstRows: 3,
+			SrcX:    7,
+			SrcY:    9,
+			SrcW:    23,
+			SrcH:    17,
+		},
+		"clipped at start": {DstCol: -3, DstRow: -2, DstCols: 11, DstRows: 7, SrcW: 36, SrcH: 36},
+		"clipped at end":   {DstCol: 45, DstRow: 27, DstCols: 11, DstRows: 7, SrcW: 36, SrcH: 36},
+	}
+	bg := color.RGBA{R: 40, G: 90, B: 200, A: 255}
+
+	for imageName, img := range noiseImages() {
+		for placementName, p := range placements {
+			t.Run(imageName+"/"+placementName, func(t *testing.T) {
+				lines := halfblock.Render(img, p, canvasCols, canvasRows, bg)
+				crop := image.Rect(p.SrcX, p.SrcY, p.SrcX+p.SrcW, p.SrcY+p.SrcH).
+					Add(img.Bounds().Min)
+				firstCol := max(-p.DstCol, 0)
+				wantCols := min(p.DstCols, canvasCols-p.DstCol) - firstCol
+
+				for row := max(-p.DstRow, 0); row < min(p.DstRows, canvasRows-p.DstRow); row++ {
+					for half, cells := range decodeSubpixels(t, lines[p.DstRow+row]) {
+						if len(cells) != wantCols {
+							t.Fatalf("row %d has %d cells, want %d", row, len(cells), wantCols)
+						}
+
+						for i, got := range cells {
+							want := referenceColor(img, crop, p, firstCol+i, row*2+half, bg)
+							for c := range want {
+								if math.Abs(got[c]-want[c]) > tolerance {
+									t.Fatalf(
+										"row %d half %d cell %d = %v, want %v",
+										row,
+										half,
+										i,
+										got,
+										want,
+									)
+								}
+							}
+						}
+					}
+				}
+			})
+		}
 	}
 }

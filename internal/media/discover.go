@@ -92,7 +92,7 @@ func Discover(paths []string, opts DiscoverOptions) ([]string, int, error) {
 		return nil, 0, ErrNoImages
 	}
 
-	if opts.Reverse || opts.Sort != SortName {
+	if opts.ordersCombined() {
 		orderPaths(result, opts)
 	}
 
@@ -148,6 +148,10 @@ func NaturalCompare(a, b string) int {
 	return strings.Compare(a, b)
 }
 
+func (o DiscoverOptions) ordersCombined() bool {
+	return o.Reverse || o.Sort != SortName
+}
+
 func discoverSingle(raw string, opts DiscoverOptions) ([]string, int, error) {
 	abs, isDir, err := resolveArgument(raw)
 	if err != nil {
@@ -198,9 +202,9 @@ func expandArgument(raw string, opts DiscoverOptions) ([]string, error) {
 		return nil, err
 	}
 
-	// Reverse applies once, to the combined list.
-	opts.Reverse = false
-	orderPaths(imgs, opts)
+	if !opts.ordersCombined() {
+		orderPaths(imgs, opts)
+	}
 
 	return imgs, nil
 }

@@ -51,6 +51,7 @@ type Options struct {
 	Protocol         kitty.Protocol // ProtocolAuto selects ProtocolKitty
 	ProtocolFallback bool           // detection found no Kitty graphics support
 	Passthrough      bool
+	LocalTransport   bool // the terminal can read this machine's files and shared memory
 	CellW            int
 	CellH            int
 	CellDetector     func() (int, int)
@@ -110,6 +111,7 @@ type viewer struct {
 	clipboardCopy func([]byte) error
 	trasher       func(string) error
 
+	preloaded   map[string]*media.Image
 	decoded     map[string]*decodedEntry
 	inFlight    map[string]uint64 // newest load request per path; older results are stale
 	loadSeq     uint64
@@ -117,9 +119,12 @@ type viewer struct {
 	prefetches  int
 	useClock    uint64
 
+	encoder      frameEncoder
+	renders      map[renderTarget]struct{} // frames being prepared for upload
 	uploads      map[uploadKey]*gpuUpload
 	nextKittyID  uint32
 	activeID     uint32
+	activeKey    uploadKey // view that activeID shows
 	paintSeq     int
 	paintPending bool
 	painted      bool // the alternate screen is up
@@ -185,16 +190,19 @@ func NewModel(opts Options) Model {
 		opener:           opts.Opener,
 		clipboardCopy:    opts.ClipboardCopy,
 		trasher:          opts.Trasher,
+		preloaded:        maps.Clone(opts.Preloaded),
 		decoded:          make(map[string]*decodedEntry),
 		inFlight:         make(map[string]uint64),
-		uploads:          make(map[uploadKey]*gpuUpload),
-		watcher:          opts.Watcher,
+		encoder: frameEncoder{
+			passthrough:    opts.Passthrough,
+			localTransport: opts.LocalTransport,
+			shared:         &sharedPixels{paths: make(map[string]struct{})},
+		},
+		renders: make(map[renderTarget]struct{}),
+		uploads: make(map[uploadKey]*gpuUpload),
+		watcher: opts.Watcher,
 	}
 	v.applyDefaults()
-
-	for path, img := range maps.All(opts.Preloaded) {
-		v.decoded[path] = &decodedEntry{img: img, lastUse: 0, pinned: true}
-	}
 
 	return Model{viewer: v}
 }
@@ -232,10 +240,11 @@ func (m Model) MarkedPaths() []string {
 	return marked
 }
 
-// Close releases the file watcher if the model created it. It is safe to call
-// multiple times.
+// Close releases the file watcher if the model created it, along with shared
+// memory that the terminal has not read. It is safe to call multiple times.
 func (m Model) Close() {
 	m.viewer.closeWatcher()
+	m.viewer.encoder.shared.close()
 }
 
 func (v *viewer) applyDefaults() {
@@ -272,6 +281,8 @@ func (v *viewer) handle(msg tea.Msg) tea.Cmd {
 		return v.handlePaint(msg)
 	case imageLoadedMsg:
 		return v.handleLoaded(msg)
+	case frameUploadedMsg:
+		return v.handleFrameUploaded(msg)
 	case animTickMsg:
 		return v.handleAnimTick(msg)
 	case fileChangedMsg:

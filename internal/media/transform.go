@@ -22,7 +22,8 @@ const (
 	threeQuarterTurn = 270
 	fullTurn         = 360
 
-	checkerSize = 8
+	checkerSize   = 8
+	rgbaPixelSize = 4
 
 	darkLevel         = 0x00
 	lightLevel        = 0xf2
@@ -225,29 +226,32 @@ func CompositeBackground(src image.Image, bg Background) image.Image {
 
 // Render returns the pixels and PNG encoding of a frame. An untransformed
 // static image on the dark background keeps its original PNG bytes, including
-// any transparency.
+// any transparency, and returns SourceImage, which is nil for pixels decoded on
+// demand.
 func (img *Image) Render(frameIdx int, tr Transform, bg Background) (image.Image, []byte, error) {
 	onDark := bg == BgDark || !img.HasAlpha
-	if !img.IsAnimated() && tr.IsIdentity() && onDark && len(img.PNGBytes) > 0 {
+	reusable := !img.IsAnimated() && len(img.PNGBytes) > 0
+
+	if reusable && tr.IsIdentity() && onDark {
 		return img.SourceImage, img.PNGBytes, nil
 	}
 
-	rendered := img.RenderImage(frameIdx, tr, bg)
-	cacheable := img.IsAnimated() && tr.IsIdentity() && onDark
-
-	if cacheable {
-		if cached := img.cachedFramePNG(frameIdx); cached != nil {
-			return rendered, cached, nil
-		}
-	}
-
-	pngBytes, err := encodePNG(rendered, png.BestSpeed)
+	frame, err := img.decodeFrame(frameIdx)
 	if err != nil {
 		return nil, nil, fmt.Errorf("render %q: %w", img.Path, err)
 	}
 
-	if cacheable {
-		img.cacheFramePNG(frameIdx, pngBytes)
+	rendered := img.renderFrame(frame, tr, bg)
+	if reusable && rendered == frame {
+		// An alpha channel can turn out to be fully opaque.
+		return rendered, img.PNGBytes, nil
+	}
+
+	cacheable := img.IsAnimated() && tr.IsIdentity() && onDark
+
+	pngBytes, err := img.encodeFrame(frameIdx, rendered, cacheable)
+	if err != nil {
+		return nil, nil, fmt.Errorf("render %q: %w", img.Path, err)
 	}
 
 	return rendered, pngBytes, nil
@@ -255,12 +259,35 @@ func (img *Image) Render(frameIdx int, tr Transform, bg Background) (image.Image
 
 // RenderImage is [Image.Render] without the PNG encoding.
 func (img *Image) RenderImage(frameIdx int, tr Transform, bg Background) image.Image {
-	out := ApplyTransform(img.FrameImage(frameIdx), tr)
+	return img.renderFrame(img.FrameImage(frameIdx), tr, bg)
+}
+
+func (img *Image) renderFrame(frame image.Image, tr Transform, bg Background) image.Image {
+	out := ApplyTransform(frame, tr)
 	if !img.HasAlpha {
 		return out
 	}
 
 	return CompositeBackground(out, bg)
+}
+
+func (img *Image) encodeFrame(idx int, rendered image.Image, cacheable bool) ([]byte, error) {
+	if !cacheable {
+		return encodePNG(rendered, png.BestSpeed)
+	}
+
+	if cached := img.cachedFramePNG(idx); cached != nil {
+		return cached, nil
+	}
+
+	pngBytes, err := encodePNG(rendered, png.BestSpeed)
+	if err != nil {
+		return nil, err
+	}
+
+	img.cacheFramePNG(idx, pngBytes)
+
+	return pngBytes, nil
 }
 
 func (img *Image) cachedFramePNG(idx int) []byte {
@@ -299,16 +326,33 @@ func orientationTransform(orientation int) Transform {
 }
 
 func fillChecker(dst *image.RGBA) {
-	for y := range dst.Rect.Dy() {
-		for x := range dst.Rect.Dx() {
-			level := uint8(checkerLightLevel)
-			if (x/checkerSize+y/checkerSize)%2 == 1 {
-				level = checkerDarkLevel
-			}
+	width := dst.Rect.Dx()
+	evenRow := checkerRow(width, checkerLightLevel, checkerDarkLevel)
+	oddRow := checkerRow(width, checkerDarkLevel, checkerLightLevel)
 
-			dst.SetRGBA(x, y, color.RGBA{R: level, G: level, B: level, A: opaque})
+	for y := range dst.Rect.Dy() {
+		row := evenRow
+		if y/checkerSize%2 == 1 {
+			row = oddRow
 		}
+
+		copy(dst.Pix[y*dst.Stride:], row)
 	}
+}
+
+func checkerRow(width int, first uint8, second uint8) []byte {
+	row := make([]byte, 0, width*rgbaPixelSize)
+
+	for x := range width {
+		level := first
+		if x/checkerSize%2 == 1 {
+			level = second
+		}
+
+		row = append(row, level, level, level, opaque)
+	}
+
+	return row
 }
 
 func toNRGBA(src image.Image) *image.NRGBA {

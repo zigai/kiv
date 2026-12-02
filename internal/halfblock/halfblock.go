@@ -1,12 +1,11 @@
 package halfblock
 
 import (
-	"fmt"
 	"image"
 	"image/color"
 	"image/draw"
 	"math"
-	"strings"
+	"strconv"
 
 	"github.com/zigai/kiv/internal/viewport"
 )
@@ -14,13 +13,19 @@ import (
 const (
 	upperHalf      = "▀"
 	reset          = "\x1b[0m"
+	foreground     = "\x1b[38;2;"
+	background     = "\x1b[48;2;"
+	decimal        = 10
 	subRows        = 2
 	channels       = 4
 	alphaChannel   = 3
 	cachedRows     = 2
+	edgeSamples    = 2
 	maxChannel     = 255
 	pixelCenter    = 0.5
-	bytesPerCell   = 40
+	bytesPerCell   = 41
+	widen8To16     = 0x101
+	narrowShift    = 8
 	invalidRowSlot = -1
 )
 
@@ -28,16 +33,25 @@ type rgb struct{ r, g, b uint8 }
 
 type pixel [channels]float64
 
+type channelSums struct{ r, g, b, a uint64 }
+
 type kernel struct {
-	start   int
-	weights []float64
+	start int
+	end   int
+	first float64
+	inner float64
+	last  float64
 }
 
 type sampler struct {
 	img       image.Image
 	crop      image.Rectangle
 	columns   []kernel
+	pix       []uint8
+	stride    int
+	straight  bool
 	strip     *image.RGBA
+	sums      []pixel
 	rows      [cachedRows][]pixel
 	rowSource [cachedRows]int
 }
@@ -80,15 +94,17 @@ func Render(
 	columns := makeKernels(crop.Dx(), p.DstCols, firstCol, endCol)
 	subpixels := makeKernels(crop.Dy(), p.DstRows*subRows, firstRow*subRows, endRow*subRows)
 	s := newSampler(img, crop.Add(bounds.Min), columns)
-	indent := strings.Repeat(" ", max(p.DstCol, 0))
+	indent := max(p.DstCol, 0)
 	top := make([]rgb, len(columns))
 	bottom := make([]rgb, len(columns))
+	line := make([]byte, 0, indent+len(columns)*bytesPerCell+len(reset))
 
 	for row := firstRow; row < endRow; row++ {
 		sub := (row - firstRow) * subRows
-		s.sample(subpixels[sub], bgColor, top)
-		s.sample(subpixels[sub+1], bgColor, bottom)
-		lines[p.DstRow+row] = indent + encodeRow(top, bottom)
+		s.sample(&subpixels[sub], bgColor, top)
+		s.sample(&subpixels[sub+1], bgColor, bottom)
+		line = encodeRow(line[:0], indent, top, bottom)
+		lines[p.DstRow+row] = string(line)
 	}
 
 	return lines
@@ -124,10 +140,16 @@ func bilinearKernel(i int, scale float64, srcSize int) kernel {
 	fraction := center - float64(start)
 
 	if fraction == 0 {
-		return kernel{start: start, weights: []float64{1}}
+		return kernel{start: start, end: start + 1, first: 1, inner: 0, last: 0}
 	}
 
-	return kernel{start: start, weights: []float64{1 - fraction, fraction}}
+	return kernel{
+		start: start,
+		end:   start + edgeSamples,
+		first: 1 - fraction,
+		inner: 0,
+		last:  fraction,
+	}
 }
 
 func boxKernel(i int, scale float64, srcSize int) kernel {
@@ -135,20 +157,33 @@ func boxKernel(i int, scale float64, srcSize int) kernel {
 	to := float64(i+1) * scale
 	start := min(int(from), srcSize-1)
 	end := max(min(int(math.Ceil(to)), srcSize), start+1)
-	weights := make([]float64, end-start)
-	total := 0.0
 
-	for j := range weights {
-		left := float64(start + j)
-		weights[j] = max(min(to, left+1)-max(from, left), 0)
-		total += weights[j]
+	if end-start == 1 {
+		return kernel{start: start, end: end, first: 1, inner: 0, last: 0}
 	}
 
-	for j := range weights {
-		weights[j] /= total
-	}
+	first := float64(start+1) - from
+	last := min(to, float64(end)) - float64(end-1)
+	total := first + float64(end-start-edgeSamples) + last
 
-	return kernel{start: start, weights: weights}
+	return kernel{
+		start: start,
+		end:   end,
+		first: first / total,
+		inner: 1 / total,
+		last:  last / total,
+	}
+}
+
+func (k *kernel) weight(i int) float64 {
+	switch i {
+	case k.start:
+		return k.first
+	case k.end - 1:
+		return k.last
+	default:
+		return k.inner
+	}
 }
 
 func newSampler(img image.Image, crop image.Rectangle, columns []kernel) *sampler {
@@ -156,9 +191,25 @@ func newSampler(img image.Image, crop image.Rectangle, columns []kernel) *sample
 		img:       img,
 		crop:      crop,
 		columns:   columns,
-		strip:     image.NewRGBA(image.Rect(0, 0, crop.Dx(), 1)),
+		pix:       nil,
+		stride:    0,
+		straight:  false,
+		strip:     nil,
+		sums:      make([]pixel, len(columns)),
 		rows:      [cachedRows][]pixel{},
 		rowSource: [cachedRows]int{},
+	}
+
+	switch src := img.(type) {
+	case *image.RGBA:
+		s.pix = src.Pix[src.PixOffset(crop.Min.X, crop.Min.Y):]
+		s.stride = src.Stride
+	case *image.NRGBA:
+		s.pix = src.Pix[src.PixOffset(crop.Min.X, crop.Min.Y):]
+		s.stride = src.Stride
+		s.straight = true
+	default:
+		s.strip = image.NewRGBA(image.Rect(0, 0, crop.Dx(), 1))
 	}
 
 	for i := range s.rows {
@@ -169,18 +220,24 @@ func newSampler(img image.Image, crop image.Rectangle, columns []kernel) *sample
 	return s
 }
 
-func (s *sampler) sample(vertical kernel, bg color.RGBA, out []rgb) {
-	sums := make([]pixel, len(out))
+func (s *sampler) sample(vertical *kernel, bg color.RGBA, out []rgb) {
+	clear(s.sums)
 
-	for i, weight := range vertical.weights {
-		for col, px := range s.sourceRow(vertical.start + i) {
-			for c := range px {
-				sums[col][c] += px[c] * weight
-			}
+	for y := vertical.start; y < vertical.end; y++ {
+		weight := vertical.weight(y)
+		row := s.sourceRow(y)
+		sums := s.sums[:len(row)]
+
+		for col := range row {
+			px, sum := &row[col], &sums[col]
+			sum[0] += px[0] * weight
+			sum[1] += px[1] * weight
+			sum[2] += px[2] * weight
+			sum[3] += px[3] * weight
 		}
 	}
 
-	for col, px := range sums {
+	for col, px := range s.sums {
 		uncovered := 1 - px[alphaChannel]/maxChannel
 		out[col] = rgb{
 			r: toChannel(px[0] + float64(bg.R)*uncovered),
@@ -199,22 +256,24 @@ func (s *sampler) sourceRow(y int) []pixel {
 		return row
 	}
 
-	// draw.Draw has fast paths for the standard image types and premultiplies alpha.
-	draw.Draw(s.strip, s.strip.Rect, s.img, s.crop.Min.Add(image.Pt(0, y)), draw.Src)
+	pix := s.sourcePixels(y)
 
-	for col, k := range s.columns {
-		var sum pixel
+	for col := range s.columns {
+		k := &s.columns[col]
+		span := pix[k.start*channels : k.end*channels]
+		tail := len(span) - channels
+		first, inner, last := span[:channels], span[channels:max(tail, channels)], span[tail:]
 
-		for i, weight := range k.weights {
-			offset := (k.start + i) * channels
-			src := s.strip.Pix[offset : offset+channels]
-
-			for c := range sum {
-				sum[c] += float64(src[c]) * weight
-			}
+		if s.straight {
+			k.blend(&row[col], sumStraight(first), sumStraight(inner), sumStraight(last))
+		} else {
+			k.blend(
+				&row[col],
+				sumPremultiplied(first),
+				sumPremultiplied(inner),
+				sumPremultiplied(last),
+			)
 		}
-
-		row[col] = sum
 	}
 
 	s.rowSource[slot] = y
@@ -222,27 +281,97 @@ func (s *sampler) sourceRow(y int) []pixel {
 	return row
 }
 
+func (s *sampler) sourcePixels(y int) []uint8 {
+	if s.strip == nil {
+		offset := y * s.stride
+
+		return s.pix[offset : offset+s.crop.Dx()*channels]
+	}
+
+	// draw.Draw has fast paths for the standard image types and premultiplies alpha.
+	draw.Draw(s.strip, s.strip.Rect, s.img, s.crop.Min.Add(image.Pt(0, y)), draw.Src)
+
+	return s.strip.Pix
+}
+
+func (k *kernel) blend(out *pixel, first channelSums, inner channelSums, last channelSums) {
+	out[0] = float64(first.r)*k.first + float64(inner.r)*k.inner + float64(last.r)*k.last
+	out[1] = float64(first.g)*k.first + float64(inner.g)*k.inner + float64(last.g)*k.last
+	out[2] = float64(first.b)*k.first + float64(inner.b)*k.inner + float64(last.b)*k.last
+	out[3] = float64(first.a)*k.first + float64(inner.a)*k.inner + float64(last.a)*k.last
+}
+
+func sumPremultiplied(pix []uint8) channelSums {
+	var r, g, b, a uint64
+
+	for i := 0; i <= len(pix)-channels; i += channels {
+		px := pix[i : i+channels : i+channels]
+		r += uint64(px[0])
+		g += uint64(px[1])
+		b += uint64(px[2])
+		a += uint64(px[3])
+	}
+
+	return channelSums{r: r, g: g, b: b, a: a}
+}
+
+func sumStraight(pix []uint8) channelSums {
+	var r, g, b, a uint64
+
+	for i := 0; i <= len(pix)-channels; i += channels {
+		px := pix[i : i+channels : i+channels]
+		alpha := uint64(px[3])
+		a += alpha
+
+		if alpha == maxChannel {
+			r += uint64(px[0])
+			g += uint64(px[1])
+			b += uint64(px[2])
+
+			continue
+		}
+
+		// Truncating to 8 bits matches the premultiplication draw.Draw does for other image types.
+		alpha *= widen8To16
+		r += uint64(px[0]) * alpha / maxChannel >> narrowShift
+		g += uint64(px[1]) * alpha / maxChannel >> narrowShift
+		b += uint64(px[2]) * alpha / maxChannel >> narrowShift
+	}
+
+	return channelSums{r: r, g: g, b: b, a: a}
+}
+
 func toChannel(v float64) uint8 {
 	return uint8(min(max(math.Round(v), 0), maxChannel))
 }
 
-func encodeRow(top []rgb, bottom []rgb) string {
-	var b strings.Builder
-	b.Grow(len(top) * bytesPerCell)
+func encodeRow(line []byte, indent int, top []rgb, bottom []rgb) []byte {
+	for range indent {
+		line = append(line, ' ')
+	}
 
 	for i := range top {
 		if i == 0 || top[i] != top[i-1] {
-			fmt.Fprintf(&b, "\x1b[38;2;%d;%d;%dm", top[i].r, top[i].g, top[i].b)
+			line = appendColor(line, foreground, top[i])
 		}
 
 		if i == 0 || bottom[i] != bottom[i-1] {
-			fmt.Fprintf(&b, "\x1b[48;2;%d;%d;%dm", bottom[i].r, bottom[i].g, bottom[i].b)
+			line = appendColor(line, background, bottom[i])
 		}
 
-		b.WriteString(upperHalf)
+		line = append(line, upperHalf...)
 	}
 
-	b.WriteString(reset)
+	return append(line, reset...)
+}
 
-	return b.String()
+func appendColor(line []byte, prefix string, c rgb) []byte {
+	line = append(line, prefix...)
+	line = strconv.AppendUint(line, uint64(c.r), decimal)
+	line = append(line, ';')
+	line = strconv.AppendUint(line, uint64(c.g), decimal)
+	line = append(line, ';')
+	line = strconv.AppendUint(line, uint64(c.b), decimal)
+
+	return append(line, 'm')
 }

@@ -2,6 +2,7 @@ package media_test
 
 import (
 	"bytes"
+	"encoding/binary"
 	"errors"
 	"image"
 	"image/color"
@@ -9,6 +10,7 @@ import (
 	"image/png"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"testing"
 	"time"
@@ -481,4 +483,283 @@ func TestThumbnailDownscalesAndConvertsFormats(t *testing.T) {
 	if _, _, _, err := media.Thumbnail(largePNG, 0); err == nil {
 		t.Fatal("expected error for non-positive maxDim")
 	}
+}
+
+func TestDiscoverOrdersSeveralDirectories(t *testing.T) {
+	dir := t.TempDir()
+	base := time.Date(2024, 5, 1, 12, 0, 0, 0, time.UTC)
+	writeSized(t, filepath.Join(dir, "b", "2.png"), 40, base.Add(time.Hour))
+	writeSized(t, filepath.Join(dir, "b", "10.png"), 10, base.Add(3*time.Hour))
+	writeSized(t, filepath.Join(dir, "a", "1.png"), 30, base)
+	writeSized(t, filepath.Join(dir, "a", "3.png"), 20, base.Add(2*time.Hour))
+
+	tests := map[string]struct {
+		opts media.DiscoverOptions
+		want []string
+	}{
+		"name": {
+			media.DiscoverOptions{},
+			[]string{"b/2.png", "b/10.png", "a/1.png", "a/3.png"},
+		},
+		"name reverse": {
+			media.DiscoverOptions{Reverse: true},
+			[]string{"b/10.png", "b/2.png", "a/3.png", "a/1.png"},
+		},
+		"mtime": {
+			media.DiscoverOptions{Sort: media.SortMtime},
+			[]string{"b/10.png", "a/3.png", "b/2.png", "a/1.png"},
+		},
+		"size reverse": {
+			media.DiscoverOptions{Sort: media.SortSize, Reverse: true},
+			[]string{"b/10.png", "a/3.png", "a/1.png", "b/2.png"},
+		},
+	}
+
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			args := []string{
+				filepath.Join(dir, "b"), filepath.Join(dir, "a"), filepath.Join(dir, "b", "2.png"),
+			}
+
+			paths, _, err := media.Discover(args, tt.opts)
+			if err != nil {
+				t.Fatalf("discover: %v", err)
+			}
+
+			if got := relativePaths(t, dir, paths); !slices.Equal(got, tt.want) {
+				t.Fatalf("order = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestDimensionsOfLargeFiles(t *testing.T) {
+	filler := make([]byte, 70<<10)
+	rotated := orientationEXIF(6)
+
+	var plainPNG bytes.Buffer
+	if err := png.Encode(&plainPNG, markedImage(3, 2)); err != nil {
+		t.Fatalf("encode png: %v", err)
+	}
+
+	latePNG := slices.Insert(
+		plainPNG.Bytes(), plainPNG.Len()-pngIENDSize,
+		append(pngChunk("juNk", filler), pngChunk("eXIf", rotated)...)...,
+	)
+
+	segment := binary.BigEndian.AppendUint16([]byte{0xff, 0xe2}, 40_000)
+	segment = append(segment, make([]byte, 40_000-2)...)
+	lateJPEG := slices.Insert(
+		jpegWithEXIF(t, markedImage(3, 2), rotated), 2, slices.Concat(segment, segment)...,
+	)
+
+	lateWebP := append(decodeFixture(t, webpFixture), "JUNK"...)
+	lateWebP = binary.LittleEndian.AppendUint32(lateWebP, uint32(len(filler)))
+	lateWebP = append(lateWebP, filler...)
+	lateWebP = append(lateWebP, "EXIF"...)
+	lateWebP = binary.LittleEndian.AppendUint32(lateWebP, uint32(len(rotated)))
+	lateWebP = append(lateWebP, rotated...)
+
+	comment := "<!--" + string(bytes.Repeat([]byte("x"), len(filler))) + "-->"
+	svg := `<svg xmlns="http://www.w3.org/2000/svg" width="2000" height="1500">`
+
+	tests := map[string]struct {
+		data []byte
+		w, h int
+	}{
+		"many chunks.png": {append(plainPNG.Bytes(), make([]byte, 1<<20)...), 3, 2},
+		"late exif.png":   {latePNG, 2, 3},
+		"early exif.jpg":  {append(jpegWithEXIF(t, markedImage(3, 2), rotated), filler...), 2, 3},
+		"late exif.jpg":   {lateJPEG, 2, 3},
+		"late exif.webp":  {lateWebP, 2, 3},
+		"exif.tiff":       {append(tiffWithOrientation(6), filler...), 2, 3},
+		"early root.svg":  {[]byte(svg + comment + "</svg>"), 2000, 1500},
+		"late root.svg":   {[]byte(comment + svg + "</svg>"), 2000, 1500},
+		"large entry.ico": {
+			buildICO(
+				icoImage{w: 1, h: 1, bpp: 32, data: buildDIB(1, 1, 32, make([]byte, 8))},
+				icoImage{
+					w:    200,
+					h:    100,
+					bpp:  32,
+					data: buildDIB(200, 100, 32, make([]byte, 80_000)),
+				},
+			),
+			200,
+			100,
+		},
+	}
+
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), name)
+			if err := os.WriteFile(path, tt.data, 0o600); err != nil {
+				t.Fatalf("write image: %v", err)
+			}
+
+			w, h, err := media.Dimensions(path)
+			if err != nil || w != tt.w || h != tt.h {
+				t.Fatalf("dimensions = %dx%d, %v, want %dx%d", w, h, err, tt.w, tt.h)
+			}
+		})
+	}
+}
+
+func TestDimensionsDoesNotLoadPixelData(t *testing.T) {
+	const chunkSize, jpegSize, memoryLimit = 32 << 20, 32 << 20, 1 << 20
+
+	dir := t.TempDir()
+	pngPath, jpgPath := filepath.Join(dir, "big.png"), filepath.Join(dir, "big.jpg")
+	writeJPEG(t, jpgPath, 4, 4)
+
+	data := writePNG(t, pngPath, 4, 4)
+	data = binary.BigEndian.AppendUint32(data[:len(data)-pngIENDSize], chunkSize)
+
+	if err := os.WriteFile(pngPath, append(data, "IDAT"...), 0o600); err != nil {
+		t.Fatalf("write png: %v", err)
+	}
+
+	for path, size := range map[string]int64{
+		pngPath: int64(len(data)) + 4 + chunkSize + 4,
+		jpgPath: jpegSize,
+	} {
+		if err := os.Truncate(path, size); err != nil {
+			t.Fatalf("extend file: %v", err)
+		}
+
+		var before, after runtime.MemStats
+
+		runtime.ReadMemStats(&before)
+
+		if _, _, err := media.Dimensions(path); err != nil {
+			t.Fatalf("dimensions: %v", err)
+		}
+
+		runtime.ReadMemStats(&after)
+
+		if used := after.TotalAlloc - before.TotalAlloc; used > memoryLimit {
+			t.Errorf("%s allocated %d bytes for its dimensions", filepath.Base(path), used)
+		}
+	}
+}
+
+func TestLoadRejectsDamagedPNG(t *testing.T) {
+	valid := writePNG(t, filepath.Join(t.TempDir(), "valid.png"), 32, 16)
+	flipped := bytes.Clone(valid)
+	flipped[len(flipped)-pngIENDSize-6] ^= 0xff
+
+	tests := map[string][]byte{
+		"truncated pixels": valid[:len(valid)-pngIENDSize-8],
+		"missing end":      valid[:len(valid)-pngIENDSize],
+		"flipped byte":     flipped,
+		"no pixels":        append(bytes.Clone(valid[:pngIHDREnd]), pngChunk("IEND", nil)...),
+	}
+
+	for name, data := range tests {
+		t.Run(name, func(t *testing.T) {
+			if _, err := media.LoadBytes("damaged.png", data); err == nil {
+				t.Fatal("expected error")
+			}
+		})
+	}
+}
+
+func TestLoadDescribesPNGLikeADecoder(t *testing.T) {
+	rect := image.Rect(0, 0, 2, 1)
+	encode := func(img image.Image, extra ...byte) []byte {
+		var buf bytes.Buffer
+		if err := png.Encode(&buf, img); err != nil {
+			t.Fatalf("encode png: %v", err)
+		}
+
+		return slices.Insert(buf.Bytes(), pngIHDREnd, extra...)
+	}
+	opaqueRGB := image.NewNRGBA(rect)
+	opaqueRGB.SetNRGBA(0, 0, color.NRGBA{R: 1, G: 2, B: 3, A: 255})
+	opaqueRGB.SetNRGBA(1, 0, color.NRGBA{R: 9, G: 9, B: 9, A: 255})
+
+	opaqueDeep := image.NewRGBA64(rect)
+	opaqueDeep.Set(0, 0, color.White)
+	opaqueDeep.Set(1, 0, color.White)
+
+	tests := map[string]struct {
+		data  []byte
+		model string
+		alpha bool
+	}{
+		"gray":    {encode(image.NewGray(rect)), "Gray", false},
+		"gray 16": {encode(image.NewGray16(rect)), "Gray (16-bit)", false},
+		"rgb":     {encode(opaqueRGB), "RGBA (8-bit)", false},
+		"rgb 16":  {encode(opaqueDeep), "RGBA (16-bit)", false},
+		"rgba":    {encode(image.NewNRGBA(rect)), "NRGBA (8-bit)", true},
+		"rgba 16": {encode(image.NewNRGBA64(rect)), "NRGBA (16-bit)", true},
+		"palette": {
+			encode(image.NewPaletted(rect, color.Palette{redPx, bluePx})),
+			"Paletted",
+			false,
+		},
+		"gray key": {
+			encode(image.NewGray(rect), pngChunk("tRNS", []byte{0, 0})...),
+			"NRGBA (8-bit)",
+			true,
+		},
+		"rgb key": {
+			encode(opaqueRGB, pngChunk("tRNS", []byte{0, 1, 0, 2, 0, 3})...), "NRGBA (8-bit)", true,
+		},
+		"palette alpha": {
+			encode(image.NewPaletted(rect, color.Palette{clearPx, bluePx})), "Paletted", true,
+		},
+	}
+
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			img, err := media.LoadBytes("sample.png", tt.data)
+			if err != nil {
+				t.Fatalf("load: %v", err)
+			}
+
+			if img.ColorModel != tt.model || img.HasAlpha != tt.alpha {
+				t.Fatalf("got %s alpha %v, want %s alpha %v",
+					img.ColorModel, img.HasAlpha, tt.model, tt.alpha)
+			}
+
+			if img.Width != 2 || img.Height != 1 || !bytes.Equal(img.PNGBytes, tt.data) {
+				t.Fatalf("got %dx%d, want 2x1 with the original bytes", img.Width, img.Height)
+			}
+		})
+	}
+}
+
+func TestLoadJPEGKeepsDecodedPixels(t *testing.T) {
+	src := image.NewRGBA(image.Rect(0, 0, 17, 9))
+	for i := range src.Pix {
+		src.Pix[i] = uint8(i * 7)
+		if i%4 == 3 {
+			src.Pix[i] = 255
+		}
+	}
+
+	var buf bytes.Buffer
+	if err := jpeg.Encode(&buf, src, &jpeg.Options{Quality: 90}); err != nil {
+		t.Fatalf("encode jpeg: %v", err)
+	}
+
+	want, err := jpeg.Decode(bytes.NewReader(buf.Bytes()))
+	if err != nil {
+		t.Fatalf("decode jpeg: %v", err)
+	}
+
+	img, err := media.LoadBytes("photo.jpg", buf.Bytes())
+	if err != nil {
+		t.Fatalf("load: %v", err)
+	}
+
+	rows := make([][]color.NRGBA, 9)
+	for y := range rows {
+		for x := range 17 {
+			rows[y] = append(rows[y], color.NRGBAModel.Convert(want.At(x, y)).(color.NRGBA))
+		}
+	}
+
+	requirePixels(t, decodePNG(t, img.PNGBytes), rows)
 }

@@ -7,6 +7,7 @@ import (
 	"image"
 	_ "image/jpeg" // register decoder
 	"image/png"
+	"io"
 	"iter"
 	"path/filepath"
 	"strings"
@@ -109,7 +110,7 @@ func detectFormat(path string, data []byte) string {
 func (s source) dimensions() (int, int, error) {
 	switch s.format {
 	case formatICO:
-		return icoDimensions(s.data)
+		return icoDimensions(io.NewSectionReader(bytes.NewReader(s.data), 0, int64(len(s.data))))
 	case formatSVG:
 		return svgDimensions(s)
 	case formatAVIF, formatHEIC, formatHEIF:
@@ -260,7 +261,7 @@ func isoBMFFDimensions(s source) (int, int, error) {
 		return 0, 0, err
 	}
 
-	return pngDimensions(pngBytes)
+	return pngDimensions(bytes.NewReader(pngBytes))
 }
 
 func convertISOBMFF(s source) ([]byte, error) {
@@ -283,8 +284,8 @@ func convertISOBMFF(s source) ([]byte, error) {
 	return out.Bytes(), nil
 }
 
-func pngDimensions(pngBytes []byte) (int, int, error) {
-	cfg, err := png.DecodeConfig(bytes.NewReader(pngBytes))
+func pngDimensions(r io.Reader) (int, int, error) {
+	cfg, err := png.DecodeConfig(r)
 	if err != nil {
 		return 0, 0, fmt.Errorf("decode png header: %w", err)
 	}

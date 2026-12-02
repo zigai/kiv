@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"os/exec"
 	"strings"
 )
@@ -20,8 +21,9 @@ type converter struct {
 	args []string
 }
 
-// runConverter feeds the source data on stdin instead of naming the file,
-// because magick gives special meaning to characters in file names.
+// runConverter feeds the source on stdin instead of naming the file, because
+// magick gives special meaning to characters in file names. A source without
+// loaded data is streamed from its file.
 func runConverter(s source, out *bytes.Buffer, converters ...converter) error {
 	var errs []error
 
@@ -37,26 +39,13 @@ func runConverter(s source, out *bytes.Buffer, converters ...converter) error {
 
 		out.Reset()
 
-		var stderr bytes.Buffer
+		if err := conv.run(bin, s, out); err != nil {
+			errs = append(errs, err)
 
-		cmd := exec.CommandContext(context.Background(), bin, conv.args...)
-		cmd.Stdin = bytes.NewReader(s.data)
-		cmd.Stdout = out
-		cmd.Stderr = &stderr
-
-		err = cmd.Run()
-		if err == nil && out.Len() > 0 {
-			return nil
+			continue
 		}
 
-		if err == nil {
-			err = errNoOutput
-		}
-
-		errs = append(
-			errs,
-			fmt.Errorf("%s: %w: %s", conv.name, err, strings.TrimSpace(stderr.String())),
-		)
+		return nil
 	}
 
 	if len(errs) == 0 {
@@ -69,6 +58,36 @@ func runConverter(s source, out *bytes.Buffer, converters ...converter) error {
 	}
 
 	return errors.Join(errs...)
+}
+
+func (c converter) run(bin string, s source, out *bytes.Buffer) error {
+	var stderr bytes.Buffer
+
+	cmd := exec.CommandContext(context.Background(), bin, c.args...)
+	cmd.Stdin = bytes.NewReader(s.data)
+	cmd.Stdout = out
+	cmd.Stderr = &stderr
+
+	if s.data == nil && s.file != "" {
+		f, err := os.Open(s.file)
+		if err != nil {
+			return fmt.Errorf("open %q: %w", s.file, err)
+		}
+		defer func() { _ = f.Close() }()
+
+		cmd.Stdin = f
+	}
+
+	err := cmd.Run()
+	if err == nil && out.Len() == 0 {
+		err = errNoOutput
+	}
+
+	if err != nil {
+		return fmt.Errorf("%s: %w: %s", c.name, err, strings.TrimSpace(stderr.String()))
+	}
+
+	return nil
 }
 
 func magickInput(format string, frames string) string {

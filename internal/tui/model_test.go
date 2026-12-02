@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"regexp"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -40,6 +41,9 @@ var (
 	ansiSequence  = regexp.MustCompile(`\x1b\[[0-9;:?]*[a-zA-Z]`)
 	uploadPayload = regexp.MustCompile(`a=t,f=100,i=\d+,q=2,m=0;([^\x1b]*)`)
 	uploadID      = regexp.MustCompile(`a=t,f=100,i=(\d+),`)
+	placementID   = regexp.MustCompile(`a=p,i=(\d+),`)
+	fileUpload    = regexp.MustCompile(`a=t,f=100,t=f,i=\d+,q=2;([^\x1b]*)`)
+	sharedUpload  = regexp.MustCompile(`a=t,f=32,s=(\d+),v=(\d+),t=s,i=\d+,q=2;([^\x1b]*)`)
 )
 
 // session drives a model the way Bubble Tea does, running commands in
@@ -166,6 +170,15 @@ func (s *session) footer() string {
 
 func (s *session) marked() []string {
 	return s.model.(tui.Model).MarkedPaths()
+}
+
+func (s *session) close() {
+	model, ok := s.model.(tui.Model)
+	if !ok {
+		panic(fmt.Sprintf("unexpected model %T", s.model))
+	}
+
+	model.Close()
 }
 
 func keyPress(key string) tea.KeyPressMsg {
@@ -306,6 +319,386 @@ func requireMissing(t *testing.T, text string, unwanted ...string) {
 		if strings.Contains(text, s) {
 			t.Fatalf("unexpected %q in:\n%s", s, text)
 		}
+	}
+}
+
+// slowPixels calls wait when a render starts reading its pixels.
+type slowPixels struct {
+	image.Image
+
+	wait func()
+}
+
+func (p slowPixels) At(x int, y int) color.Color {
+	if x == 0 && y == 0 {
+		p.wait()
+	}
+
+	return p.Image.At(x, y)
+}
+
+func (p slowPixels) Opaque() bool { return false }
+
+func slowOptions(t *testing.T, wait func()) tui.Options {
+	t.Helper()
+
+	img, err := media.LoadBytes("wide.png", pngData(t, 60, 30, color.Transparent))
+	if err != nil {
+		t.Fatalf("load: %v", err)
+	}
+
+	slow := &media.Image{
+		Path: img.Path, Width: img.Width, Height: img.Height, Format: img.Format,
+		HasAlpha: true, PNGBytes: img.PNGBytes,
+		SourceImage: slowPixels{Image: img.FrameImage(0), wait: wait},
+	}
+
+	return tui.Options{
+		Paths:  []string{"wide.png"},
+		Loader: func(string) (*media.Image, error) { return slow, nil },
+	}
+}
+
+func sharedFiles(t *testing.T) []string {
+	t.Helper()
+
+	files, err := filepath.Glob(fmt.Sprintf("/dev/shm/kiv-%d-*", os.Getpid()))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return files
+}
+
+func requireSharedMemory(t *testing.T) {
+	t.Helper()
+
+	if runtime.GOOS != "linux" {
+		t.Skip("shared memory uploads need Linux")
+	}
+}
+
+func TestRotateRendersOffUIThreadAndDropsStaleViews(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		gate := make(chan struct{})
+		s := newBubbleSession(t, slowOptions(t, func() { <-gate }))
+		requireContains(t, s.resize(80, 30), "a=p,i=1")
+
+		// A render inside Update would block on the gate and deadlock the bubble.
+		requireMissing(t, s.press("r", "r"), "a=t", "a=p", "a=d")
+
+		// The viewport already describes a rotation that is not on screen yet.
+		requireMissing(t, s.press("+"), "a=p")
+
+		close(gate)
+
+		raw := s.advance(paintWait)
+		if got := uploadedImage(t, raw).Bounds().Size(); got != image.Pt(60, 30) {
+			t.Fatalf("displayed a %v upload, want the half turn at 60x30", got)
+		}
+
+		if strings.Count(raw, "a=t,") != 1 || strings.Count(raw, "a=p,") != 1 {
+			t.Fatalf("expected only the final rotation, got %q", raw)
+		}
+
+		requireContains(t, raw, "a=d,d=i,i=1,p=1")
+	})
+}
+
+func TestHeldTransformKeyEndsOnFinalView(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		gate := make(chan struct{})
+		s := newBubbleSession(t, slowOptions(t, func() { <-gate }))
+		s.resize(80, 30)
+
+		// More distinct views than may render at the same time.
+		s.press("r", "r", "r", "x")
+		requireContains(t, s.footer(), "270° H", "30×60")
+		close(gate)
+
+		if got := uploadedImage(t, s.advance(paintWait)).Bounds().Size(); got != image.Pt(30, 60) {
+			t.Fatalf("displayed a %v upload, want the final view at 30x60", got)
+		}
+	})
+}
+
+func TestBackgroundChangeKeepsImageOnScreenWhileRendering(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		gate := make(chan struct{})
+		s := newBubbleSession(t, slowOptions(t, func() { <-gate }))
+		s.resize(80, 30)
+
+		raw := s.press("t")
+		requireContains(t, raw, "a=p,i=1")
+		requireMissing(t, raw, "a=t", "a=d")
+		requireContains(t, s.press("+"), "a=p,i=1")
+
+		close(gate)
+		requireContains(t, s.advance(paintWait), "a=t,f=100,i=2", "a=p,i=2", "a=d,d=i,i=1,p=1")
+	})
+}
+
+func TestFrameRenderedBeforeRepaintIsPlacedByIt(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s := newBubbleSession(t, slowOptions(t, func() {}))
+		s.resize(80, 30)
+
+		s.raw.Reset()
+		s.handle(keyPress("t"))
+		s.settle()
+		requireMissing(t, s.raw.String(), "a=p", "a=d")
+		requireContains(t, s.advance(paintWait), "a=t,f=100,i=2", "a=p,i=2", "a=d,d=i,i=1,p=1")
+	})
+}
+
+func TestReloadDropsRenderOfOldImage(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		gate := make(chan struct{})
+		opts := slowOptions(t, func() { <-gate })
+		slow := opts.Loader
+		reloaded := false
+		opts.Loader = func(path string) (*media.Image, error) {
+			if reloaded {
+				return media.LoadBytes(path, pngData(t, 60, 30, color.White))
+			}
+
+			return slow(path)
+		}
+		s := newBubbleSession(t, opts)
+		s.resize(80, 30)
+		s.press("r")
+
+		reloaded = true
+
+		uploaded := uploadedImage(t, s.press("ctrl+r"))
+		if got := color.GrayModel.Convert(uploaded.At(0, 0)); got != (color.Gray{Y: 255}) {
+			t.Fatalf("reload uploaded stale pixels: %v", got)
+		}
+
+		close(gate)
+		requireMissing(t, s.advance(paintWait), "a=t", "a=p", "a=d")
+	})
+}
+
+func TestAnimationSlowerThanItsDelayStillAdvances(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		img, err := media.LoadBytes("anim.gif", gifData(t, 4, 0))
+		if err != nil {
+			t.Fatalf("load: %v", err)
+		}
+
+		for i, frame := range img.Frames {
+			img.Frames[i].Image = slowPixels{
+				Image: frame.Image,
+				wait:  func() { time.Sleep(gifDelay + time.Second) },
+			}
+		}
+
+		s := newBubbleSession(t, tui.Options{
+			Paths:  []string{"anim.gif"},
+			Loader: func(string) (*media.Image, error) { return img, nil },
+		})
+		s.resize(80, 30)
+
+		placed := placementID.FindAllStringSubmatch(s.advance(13*time.Second), -1)
+		shown := make([]string, 0, len(placed))
+
+		for _, match := range placed {
+			shown = append(shown, match[1])
+		}
+
+		if want := []string{"1", "2", "3", "4"}; !slices.Equal(shown, want) {
+			t.Fatalf("placed uploads %v, want %v", shown, want)
+		}
+	})
+}
+
+func TestAnimationLookaheadIsDroppedOnNavigation(t *testing.T) {
+	requireSharedMemory(t)
+
+	synctest.Test(t, func(t *testing.T) {
+		gate := make(chan struct{})
+
+		img, err := media.LoadBytes("anim.gif", gifData(t, 3, 0))
+		if err != nil {
+			t.Fatalf("load: %v", err)
+		}
+
+		img.Frames[1].Image = slowPixels{Image: img.Frames[1].Image, wait: func() { <-gate }}
+		files := map[string][]byte{"next.png": pngData(t, 10, 10, color.White)}
+		opts := bytesOptions(files, "anim.gif", "next.png")
+		opts.Preloaded = map[string]*media.Image{"anim.gif": img}
+		opts.LocalTransport = true
+		s := newBubbleSession(t, opts)
+
+		defer s.close()
+
+		s.resize(80, 30)
+		s.press("]")
+
+		before := sharedFiles(t)
+
+		close(gate)
+		requireMissing(t, s.advance(paintWait), "a=t", "a=p", "a=d")
+
+		if after := sharedFiles(t); !slices.Equal(before, after) {
+			t.Fatalf("shared memory went from %v to %v", before, after)
+		}
+	})
+}
+
+func TestLocalTransportReadsUntouchedPNGFromDisk(t *testing.T) {
+	requireSharedMemory(t)
+
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	shot, replaced := filepath.Join(dir, "a.png"), filepath.Join(dir, "b.png")
+	for _, path := range []string{shot, replaced} {
+		if err := os.WriteFile(path, pngData(t, 60, 30, color.White), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	synctest.Test(t, func(t *testing.T) {
+		s := newBubbleSession(t, tui.Options{Paths: []string{shot, replaced}, LocalTransport: true})
+
+		defer s.close()
+
+		raw := s.resize(80, 30)
+
+		match := fileUpload.FindStringSubmatch(raw)
+		if match == nil {
+			t.Fatalf("no file upload in %q", raw)
+		}
+
+		if path, _ := base64.StdEncoding.DecodeString(match[1]); string(path) != shot {
+			t.Fatalf("uploaded file %q, want %q", path, shot)
+		}
+
+		requireContains(t, raw, "a=p,i=1")
+
+		rotated := sharedUpload.FindStringSubmatch(s.press("r"))
+		if len(rotated) == 0 || rotated[1] != "30" || rotated[2] != "60" {
+			t.Fatalf("rotated upload = %q, want 30x60 shared pixels", rotated)
+		}
+
+		name, err := base64.StdEncoding.DecodeString(rotated[3])
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		pixels, err := os.ReadFile("/dev/shm" + string(name))
+		if err != nil || !bytes.Equal(pixels, bytes.Repeat([]byte{0xff}, 60*30*4)) {
+			t.Fatalf("shared %d bytes (err %v), want white RGBA pixels", len(pixels), err)
+		}
+
+		// The terminal must not read a file that changed after it was decoded.
+		if err := os.WriteFile(replaced, pngData(t, 90, 90, color.Black), 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		swapped := sharedUpload.FindStringSubmatch(s.press("]"))
+		if len(swapped) == 0 || swapped[1] != "60" || swapped[2] != "30" {
+			t.Fatalf("replaced file upload = %q, want the loaded 60x30 pixels", swapped)
+		}
+
+		s.close()
+
+		if files := sharedFiles(t); len(files) != 0 {
+			t.Fatalf("closing left shared memory behind: %v", files)
+		}
+	})
+}
+
+func TestDroppedSharedMemoryUploadsAreRemoved(t *testing.T) {
+	requireSharedMemory(t)
+
+	t.Run("stale rotation", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			gate := make(chan struct{})
+			opts := slowOptions(t, func() { <-gate })
+			opts.LocalTransport = true
+			s := newBubbleSession(t, opts)
+
+			defer s.close()
+
+			s.resize(80, 30)
+
+			before := len(sharedFiles(t))
+
+			s.press("r", "r")
+			close(gate)
+
+			raw := s.advance(paintWait)
+			if strings.Count(raw, "t=s") != 1 {
+				t.Fatalf("expected one shared memory upload, got %q", raw)
+			}
+
+			if files := sharedFiles(t); len(files) != before+1 {
+				t.Fatalf("shared memory = %v, want only the displayed frame", files)
+			}
+		})
+	})
+
+	t.Run("closed while rendering", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			gate := make(chan struct{})
+			opts := slowOptions(t, func() { <-gate })
+			opts.LocalTransport = true
+			s := newBubbleSession(t, opts)
+			s.resize(80, 30)
+			s.press("r", "q")
+			s.close()
+			close(gate)
+			s.settle()
+
+			if files := sharedFiles(t); len(files) != 0 {
+				t.Fatalf("shared memory left behind: %v", files)
+			}
+		})
+	})
+}
+
+func TestHalfblockDecodesPixelsWhileLoading(t *testing.T) {
+	const side = 512
+
+	data := pngData(t, side, side, color.White)
+
+	for _, preload := range []bool{false, true} {
+		t.Run(fmt.Sprintf("preloaded=%t", preload), func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				img, err := media.LoadBytes("a.png", data)
+				if err != nil {
+					t.Fatalf("load: %v", err)
+				}
+
+				opts := tui.Options{
+					Paths:    []string{"a.png"},
+					Protocol: kitty.ProtocolHalfblock,
+					Loader:   func(string) (*media.Image, error) { return img, nil },
+				}
+				if preload {
+					opts.Preloaded = map[string]*media.Image{"a.png": img}
+				}
+
+				s := newBubbleSession(t, opts)
+				s.resize(80, 30)
+
+				// No view has been drawn, so only the load can have decoded the pixels.
+				var before, after runtime.MemStats
+
+				runtime.ReadMemStats(&before)
+				img.FrameImage(0)
+				runtime.ReadMemStats(&after)
+
+				if allocated := after.TotalAlloc - before.TotalAlloc; allocated >= side*side {
+					t.Fatalf("first view would decode: allocated %d bytes", allocated)
+				}
+			})
+		})
 	}
 }
 
@@ -623,11 +1016,16 @@ func TestAnimationPlaybackControls(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		files := map[string][]byte{"anim.gif": gifData(t, 3, 0)}
 		s := newBubbleSession(t, bytesOptions(files, "anim.gif"))
-		s.resize(80, 30)
+		ahead := s.resize(80, 30)
 		requireContains(t, s.footer(), "▶ 1/3")
 
+		// The next frame reaches the terminal while the first one is on screen.
+		requireContains(t, ahead, "a=t,f=100,i=1", "a=p,i=1", "a=t,f=100,i=2")
+		requireMissing(t, ahead, "a=p,i=2")
+
 		raw := s.advance(gifDelay)
-		requireContains(t, raw, "a=t,f=100,i=2", "a=p,i=2", "a=d,d=i,i=1,p=1")
+		requireContains(t, raw, "a=p,i=2", "a=d,d=i,i=1,p=1", "a=t,f=100,i=3")
+		requireMissing(t, raw, "a=t,f=100,i=2", "a=p,i=3")
 		requireContains(t, s.footer(), "▶ 2/3")
 
 		s.advance(2 * gifDelay)

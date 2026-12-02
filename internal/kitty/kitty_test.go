@@ -4,7 +4,12 @@ import (
 	"bytes"
 	"encoding/base64"
 	"errors"
+	"fmt"
+	"image"
+	"math"
 	"os"
+	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -66,6 +71,267 @@ func TestUploadPNGChunkingAndRoundTrip(t *testing.T) {
 	if !bytes.Equal(decoded.Bytes(), payload) {
 		t.Fatal("reconstructed payload does not match original PNG bytes")
 	}
+}
+
+func referenceUpload(id uint32, payload []byte, passthrough bool) string {
+	var out strings.Builder
+
+	for first := true; len(payload) > 0; first = false {
+		chunk := payload[:min(3072, len(payload))]
+		payload = payload[len(chunk):]
+
+		control := fmt.Sprintf("m=%d", min(1, len(payload)))
+		if first {
+			control = fmt.Sprintf("a=t,f=100,i=%d,q=2,%s", id, control)
+		}
+
+		seq := "\x1b_G" + control + ";" + base64.StdEncoding.EncodeToString(chunk) + "\x1b\\"
+		if passthrough {
+			seq = "\x1bPtmux;" + strings.ReplaceAll(seq, "\x1b", "\x1b\x1b") + "\x1b\\"
+		}
+
+		out.WriteString(seq)
+	}
+
+	return out.String()
+}
+
+func TestUploadPNGMatchesReferenceAtChunkBoundaries(t *testing.T) {
+	for _, size := range []int{1, 3071, 3072, 3073, 6144, 8000} {
+		payload := make([]byte, size)
+		for i := range payload {
+			payload[i] = byte(i * 31)
+		}
+
+		for _, id := range []uint32{7, math.MaxUint32} {
+			for _, passthrough := range []bool{false, true} {
+				got := kitty.UploadPNG(id, payload, passthrough)
+				if got != referenceUpload(id, payload, passthrough) {
+					t.Errorf(
+						"size %d, id %d, passthrough %t: output differs",
+						size,
+						id,
+						passthrough,
+					)
+				}
+			}
+		}
+	}
+}
+
+func TestUploadFile(t *testing.T) {
+	// "L3Bob3Rvcy9hIGIucG5n" is the base64 form of "/photos/a b.png".
+	want := "\x1b_Ga=t,f=100,t=f,i=9,q=2;L3Bob3Rvcy9hIGIucG5n\x1b\\"
+	if got := kitty.UploadFile(9, "/photos/a b.png"); got != want {
+		t.Errorf("UploadFile = %q, want %q", got, want)
+	}
+
+	if got := kitty.UploadFile(0, "/photos/a b.png"); got != "" {
+		t.Errorf("zero id: got %q, want empty", got)
+	}
+
+	if got := kitty.UploadFile(9, ""); got != "" {
+		t.Errorf("empty path: got %q, want empty", got)
+	}
+}
+
+func requireShm(t *testing.T) {
+	t.Helper()
+
+	if runtime.GOOS != "linux" {
+		t.Skip("shared memory uploads are Linux-only")
+	}
+}
+
+func TestUploadShmRGBAWritesStraightPixels(t *testing.T) {
+	requireShm(t)
+
+	nrgba := &image.NRGBA{
+		Pix: []byte{
+			1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12,
+			13, 14, 15, 1, 17, 18, 19, 0, 21, 22, 23, 24,
+			25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36,
+		},
+		Stride: 12,
+		Rect:   image.Rect(0, 0, 3, 3),
+	}
+	opaque := &image.RGBA{
+		Pix: []byte{
+			1, 2, 3, 255, 4, 5, 6, 255, 7, 8, 9, 255,
+			10, 11, 12, 255, 13, 14, 15, 255, 16, 17, 18, 255,
+		},
+		Stride: 12,
+		Rect:   image.Rect(0, 0, 3, 2),
+	}
+	ycbcr := &image.YCbCr{
+		Y:              []byte{100, 76},
+		Cb:             []byte{128, 85},
+		Cr:             []byte{128, 255},
+		YStride:        2,
+		CStride:        2,
+		SubsampleRatio: image.YCbCrSubsampleRatio444,
+		Rect:           image.Rect(0, 0, 2, 1),
+	}
+
+	tests := []struct {
+		name string
+		img  image.Image
+		w, h int
+		want []byte
+	}{
+		{"NRGBA", nrgba, 3, 3, nrgba.Pix},
+		{"NRGBA full-width crop", nrgba.SubImage(image.Rect(0, 1, 3, 2)), 3, 1, nrgba.Pix[12:24]},
+		{
+			"NRGBA crop keeps low-alpha colors", nrgba.SubImage(image.Rect(1, 0, 3, 2)), 2, 2,
+			[]byte{5, 6, 7, 8, 9, 10, 11, 12, 17, 18, 19, 0, 21, 22, 23, 24},
+		},
+		{"opaque RGBA", opaque, 3, 2, opaque.Pix},
+		{
+			"opaque RGBA crop", opaque.SubImage(image.Rect(1, 0, 3, 2)), 2, 2,
+			[]byte{4, 5, 6, 255, 7, 8, 9, 255, 13, 14, 15, 255, 16, 17, 18, 255},
+		},
+		{
+			"translucent RGBA is unpremultiplied",
+			&image.RGBA{Pix: []byte{51, 0, 102, 102}, Stride: 4, Rect: image.Rect(0, 0, 1, 1)},
+			1, 1,
+			[]byte{127, 0, 255, 102},
+		},
+		{"YCbCr", ycbcr, 2, 1, []byte{100, 100, 100, 255, 254, 0, 0, 255}},
+		{"YCbCr crop", ycbcr.SubImage(image.Rect(1, 0, 2, 1)), 1, 1, []byte{254, 0, 0, 255}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			seq, err := kitty.UploadShmRGBA(5, tt.img)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			header, rest, _ := strings.Cut(seq, ";")
+
+			encoded, terminated := strings.CutSuffix(rest, "\x1b\\")
+			if !terminated {
+				t.Fatalf("sequence is not terminated: %q", seq)
+			}
+
+			name, err := base64.StdEncoding.DecodeString(encoded)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			if !strings.HasPrefix(string(name), "/kiv-") {
+				t.Fatalf("shared memory name = %q", name)
+			}
+
+			path := filepath.Join("/dev/shm", string(name))
+			t.Cleanup(func() { _ = os.Remove(path) })
+
+			wantHeader := fmt.Sprintf("\x1b_Ga=t,f=32,s=%d,v=%d,t=s,i=5,q=2", tt.w, tt.h)
+			if header != wantHeader {
+				t.Errorf("header = %q, want %q", header, wantHeader)
+			}
+
+			got, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			if !bytes.Equal(got, tt.want) {
+				t.Errorf("pixels = %v, want %v", got, tt.want)
+			}
+
+			info, err := os.Stat(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			if info.Mode().Perm() != 0o600 {
+				t.Errorf("mode = %v, want 0600", info.Mode().Perm())
+			}
+		})
+	}
+}
+
+func TestUploadShmRGBARejectsInvalidUploads(t *testing.T) {
+	valid := image.NewNRGBA(image.Rect(0, 0, 1, 1))
+	if seq, err := kitty.UploadShmRGBA(
+		0,
+		valid,
+	); seq != "" ||
+		!errors.Is(err, kitty.ErrInvalidUpload) {
+		t.Errorf("zero id: got %q, %v", seq, err)
+	}
+
+	empty := image.NewNRGBA(image.Rect(0, 0, 0, 4))
+	if seq, err := kitty.UploadShmRGBA(
+		1,
+		empty,
+	); seq != "" ||
+		!errors.Is(err, kitty.ErrInvalidUpload) {
+		t.Errorf("empty image: got %q, %v", seq, err)
+	}
+}
+
+func clearRemoteEnv(t *testing.T) {
+	t.Helper()
+
+	for _, name := range []string{"TMUX", "SSH_CONNECTION", "SSH_TTY", "SSH_CLIENT"} {
+		t.Setenv(name, "")
+	}
+}
+
+func TestSupportsLocalTransport(t *testing.T) {
+	clearRemoteEnv(t)
+
+	if !kitty.SupportsLocalTransport(false) {
+		t.Error("local terminal: got false, want true")
+	}
+
+	if kitty.SupportsLocalTransport(true) {
+		t.Error("passthrough: got true, want false")
+	}
+
+	for _, name := range []string{"TMUX", "SSH_CONNECTION", "SSH_TTY", "SSH_CLIENT"} {
+		t.Run(name, func(t *testing.T) {
+			t.Setenv(name, "set")
+
+			if kitty.SupportsLocalTransport(false) {
+				t.Error("got true, want false")
+			}
+		})
+	}
+}
+
+func requireNoProbeFiles(t *testing.T) {
+	t.Helper()
+
+	left, err := filepath.Glob(fmt.Sprintf("/dev/shm/kiv-probe-%d-*", os.Getpid()))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if len(left) != 0 {
+		t.Errorf("probe left files behind: %v", left)
+	}
+}
+
+func TestProbeLocalTransportNonTTY(t *testing.T) {
+	clearRemoteEnv(t)
+
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	t.Cleanup(func() {
+		_ = r.Close()
+		_ = w.Close()
+	})
+
+	if kitty.ProbeLocalTransport(int(r.Fd())) {
+		t.Error("got true for a pipe, want false")
+	}
+
+	requireNoProbeFiles(t)
 }
 
 func TestPlaceFormatsCropAndPassthrough(t *testing.T) {

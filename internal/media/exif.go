@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/binary"
 	"fmt"
+	"io"
 	"math"
 	"strconv"
 	"strings"
@@ -48,6 +49,8 @@ const (
 	jpegTEM          = 0x01
 	jpegRST0         = 0xd0
 
+	jpegSegmentHeaderSize = 4
+
 	pngChunkHeaderSize = 8
 	pngChunkCRCSize    = 4
 )
@@ -81,7 +84,21 @@ type exifValue struct {
 // ParseEXIF extracts metadata from a JPEG, TIFF, WebP, or PNG file, or from a
 // bare EXIF block. Malformed or missing metadata yields zero fields.
 func ParseEXIF(data []byte) EXIF {
-	block := bytes.TrimPrefix(exifBlock(data), exifPrefix)
+	find := exifFinder(data)
+	if find == nil {
+		return parseEXIFBlock(data)
+	}
+
+	block, err := find(io.NewSectionReader(bytes.NewReader(data), 0, int64(len(data))))
+	if err != nil {
+		return EXIF{}
+	}
+
+	return parseEXIFBlock(block)
+}
+
+func parseEXIFBlock(data []byte) EXIF {
+	block := bytes.TrimPrefix(data, exifPrefix)
 	if len(block) < tiffHeaderSize {
 		return EXIF{}
 	}
@@ -271,75 +288,114 @@ func formatDecimal(v float64) string {
 	return strconv.FormatFloat(math.Round(v*tenths)/tenths, 'f', -1, 64)
 }
 
-func exifBlock(data []byte) []byte {
+func exifFinder(head []byte) func(*io.SectionReader) ([]byte, error) {
 	switch {
-	case bytes.HasPrefix(data, []byte{jpegMarkerPrefix, jpegSOI}):
-		return jpegEXIF(data)
-	case bytes.HasPrefix(data, pngSignature):
-		return pngEXIF(data)
-	case isWebP(data):
-		for id, chunk := range webpChunks(data) {
-			if id == "EXIF" {
-				return chunk
-			}
-		}
-
-		return nil
+	case bytes.HasPrefix(head, []byte{jpegMarkerPrefix, jpegSOI}):
+		return jpegEXIF
+	case bytes.HasPrefix(head, pngSignature):
+		return pngEXIF
+	case isWebP(head):
+		return webpEXIF
 	default:
-		return data
+		return nil
 	}
 }
 
-func jpegEXIF(data []byte) []byte {
-	rest := data[2:]
+func jpegEXIF(r *io.SectionReader) ([]byte, error) {
+	header := make([]byte, jpegSegmentHeaderSize)
 
-	for len(rest) >= 4 && rest[0] == jpegMarkerPrefix {
-		marker := rest[1]
+	for offset := int64(2); r.Size()-offset >= jpegSegmentHeaderSize; {
+		if err := readInto(r, header, offset); err != nil {
+			return nil, err
+		}
+
+		if header[0] != jpegMarkerPrefix {
+			return nil, nil
+		}
+
+		marker := header[1]
 
 		switch {
 		case marker == jpegMarkerPrefix: // fill byte
-			rest = rest[1:]
+			offset++
 
 			continue
-		case marker == jpegTEM, marker >= jpegRST0 && marker <= jpegSOI:
-			rest = rest[2:]
+		case isBareJPEGMarker(marker):
+			offset += 2
 
 			continue
 		case marker == jpegSOS, marker == jpegEOI:
-			return nil
+			return nil, nil
 		}
 
-		size := int(binary.BigEndian.Uint16(rest[2:]))
-		if size < shortSize || size > len(rest)-2 {
-			return nil
+		size := int64(binary.BigEndian.Uint16(header[2:]))
+		if size < shortSize || size > r.Size()-offset-2 {
+			return nil, nil
 		}
 
-		segment := rest[4 : 2+size]
-		if marker == jpegAPP1 && bytes.HasPrefix(segment, exifPrefix) {
-			return segment
+		if marker == jpegAPP1 {
+			segment, err := readRange(r, offset+jpegSegmentHeaderSize, size-shortSize)
+			if err != nil || bytes.HasPrefix(segment, exifPrefix) {
+				return segment, err
+			}
 		}
 
-		rest = rest[2+size:]
+		offset += 2 + size
 	}
 
-	return nil
+	return nil, nil
 }
 
-func pngEXIF(data []byte) []byte {
-	rest := data[len(pngSignature):]
+func isBareJPEGMarker(marker byte) bool {
+	return marker == jpegTEM || marker >= jpegRST0 && marker <= jpegSOI
+}
 
-	for len(rest) >= pngChunkHeaderSize {
-		size := uint64(binary.BigEndian.Uint32(rest))
-		if size+pngChunkHeaderSize+pngChunkCRCSize > uint64(len(rest)) {
-			return nil
+func pngEXIF(r *io.SectionReader) ([]byte, error) {
+	offset := int64(len(pngSignature))
+	header := make([]byte, pngChunkHeaderSize)
+
+	for r.Size()-offset >= pngChunkHeaderSize {
+		if err := readInto(r, header, offset); err != nil {
+			return nil, err
 		}
 
-		if string(rest[4:pngChunkHeaderSize]) == "eXIf" {
-			return rest[pngChunkHeaderSize:][:size]
+		size := int64(binary.BigEndian.Uint32(header))
+		if size+pngChunkHeaderSize+pngChunkCRCSize > r.Size()-offset {
+			return nil, nil
 		}
 
-		rest = rest[pngChunkHeaderSize+size+pngChunkCRCSize:]
+		if string(header[4:]) == "eXIf" {
+			return readRange(r, offset+pngChunkHeaderSize, size)
+		}
+
+		offset += pngChunkHeaderSize + size + pngChunkCRCSize
 	}
 
-	return nil
+	return nil, nil
+}
+
+func webpEXIF(r *io.SectionReader) ([]byte, error) {
+	offset := int64(riffHeaderSize)
+	header := make([]byte, riffChunkHeaderSize)
+
+	for r.Size()-offset >= riffChunkHeaderSize {
+		if err := readInto(r, header, offset); err != nil {
+			return nil, err
+		}
+
+		size := int64(binary.LittleEndian.Uint32(header[4:]))
+		offset += riffChunkHeaderSize
+
+		if size > r.Size()-offset {
+			return nil, nil
+		}
+
+		if string(header[:4]) == "EXIF" {
+			return readRange(r, offset, size)
+		}
+
+		offset += size + size%2
+	}
+
+	return nil, nil
 }

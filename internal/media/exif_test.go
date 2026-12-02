@@ -12,6 +12,7 @@ import (
 	"image/png"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"testing"
 
@@ -23,6 +24,9 @@ const (
 	tiffShort    = 3
 	tiffLong     = 4
 	tiffRational = 5
+
+	pngIHDREnd  = 8 + 8 + 13 + 4
+	pngIENDSize = 12
 
 	// 3x2 lossless WebP, black with a white top-left pixel.
 	webpFixture = "UklGRiAAAABXRUJQVlA4TBMAAAAvAkAAAA8w//M///MfeJiAiP5HAA=="
@@ -142,15 +146,14 @@ func pngWithEXIF(t *testing.T, img image.Image, block []byte) []byte {
 		t.Fatalf("encode png: %v", err)
 	}
 
-	const ihdrEnd = 8 + 8 + 13 + 4
+	return slices.Insert(buf.Bytes(), pngIHDREnd, pngChunk("eXIf", block)...)
+}
 
-	chunk := append([]byte("eXIf"), block...)
-	out := bytes.Clone(buf.Bytes()[:ihdrEnd])
-	out = binary.BigEndian.AppendUint32(out, uint32(len(block)))
-	out = append(out, chunk...)
-	out = binary.BigEndian.AppendUint32(out, crc32.ChecksumIEEE(chunk))
+func pngChunk(id string, payload []byte) []byte {
+	checked := append([]byte(id), payload...)
+	out := binary.BigEndian.AppendUint32(nil, uint32(len(payload)))
 
-	return append(out, buf.Bytes()[ihdrEnd:]...)
+	return binary.BigEndian.AppendUint32(append(out, checked...), crc32.ChecksumIEEE(checked))
 }
 
 func webpWithEXIF(t *testing.T, block []byte) []byte {

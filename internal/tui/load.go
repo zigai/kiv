@@ -3,6 +3,7 @@ package tui
 import (
 	tea "charm.land/bubbletea/v2"
 
+	"github.com/zigai/kiv/internal/kitty"
 	"github.com/zigai/kiv/internal/media"
 	"github.com/zigai/kiv/internal/viewport"
 )
@@ -16,7 +17,6 @@ const (
 type decodedEntry struct {
 	img     *media.Image
 	lastUse uint64
-	pinned  bool // preloaded images cannot be loaded again
 }
 
 type imageLoadedMsg struct {
@@ -67,10 +67,20 @@ func (v *viewer) startLoad(path string, prefetch bool) tea.Cmd {
 	}
 
 	seq, loader := v.loadSeq, v.loader
+	preloaded, isPreloaded := v.preloaded[path]
+	needsPixels := v.protocol == kitty.ProtocolHalfblock
 	v.inFlight[path] = seq
 
 	return func() tea.Msg {
-		img, err := loader(path)
+		img, err := preloaded, error(nil)
+		if !isPreloaded {
+			img, err = loader(path)
+		}
+
+		// Half-block views draw from decoded pixels, which PNGs decode on first use.
+		if err == nil && needsPixels {
+			img.FrameImage(0)
+		}
 
 		return imageLoadedMsg{path: path, img: img, err: err, seq: seq, prefetch: prefetch}
 	}
@@ -203,14 +213,14 @@ func (v *viewer) prefetchAdjacent() tea.Cmd {
 }
 
 func (v *viewer) storeDecoded(path string, img *media.Image) {
-	v.decoded[path] = &decodedEntry{img: img, lastUse: 0, pinned: false}
+	v.decoded[path] = &decodedEntry{img: img, lastUse: 0}
 	v.touchDecoded(path)
 
 	for len(v.decoded) > maxDecodedImages {
 		oldest := ""
 
 		for candidate, entry := range v.decoded {
-			protected := entry.pinned || candidate == path ||
+			protected := candidate == path ||
 				candidate == v.currentPath() || candidate == v.anchorPath()
 			if !protected && (oldest == "" || entry.lastUse < v.decoded[oldest].lastUse) {
 				oldest = candidate

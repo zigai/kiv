@@ -301,6 +301,22 @@ func TestLoadAVIF(t *testing.T) {
 		t.Fatalf("dimensions = %dx%d, %v, want 16x8", w, h, err)
 	}
 
+	const freeBoxSize = 70 << 10
+
+	large := binary.BigEndian.AppendUint32(bytes.Clone(data), freeBoxSize)
+	large = append(large, "free"...)
+	large = append(large, make([]byte, freeBoxSize-8)...)
+
+	path := filepath.Join(t.TempDir(), "large.avif")
+	if err := os.WriteFile(path, large, 0o600); err != nil {
+		t.Fatalf("write avif: %v", err)
+	}
+
+	w, h, err = media.Dimensions(path)
+	if err != nil || w != 16 || h != 8 {
+		t.Fatalf("large file dimensions = %dx%d, %v, want 16x8", w, h, err)
+	}
+
 	img, err := media.LoadBytes("-", data)
 	if err != nil {
 		t.Fatalf("load avif: %v", err)

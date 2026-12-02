@@ -2,10 +2,12 @@ package media_test
 
 import (
 	"bytes"
+	"compress/zlib"
 	"image"
 	"image/color"
 	"image/gif"
 	"image/png"
+	"slices"
 	"sync"
 	"testing"
 
@@ -201,6 +203,28 @@ func TestCompositeBackground(t *testing.T) {
 	}
 }
 
+func TestCompositeBackgroundCheckerCoversEveryPixel(t *testing.T) {
+	for _, size := range []image.Point{{X: 1, Y: 1}, {X: 7, Y: 9}, {X: 16, Y: 8}, {X: 17, Y: 25}} {
+		out := media.CompositeBackground(
+			image.NewNRGBA(image.Rectangle{Max: size}),
+			media.BgChecker,
+		)
+
+		for y := range size.Y {
+			for x := range size.X {
+				want := color.RGBA{R: 0xcc, G: 0xcc, B: 0xcc, A: 255}
+				if (x/8+y/8)%2 == 1 {
+					want = color.RGBA{R: 0x99, G: 0x99, B: 0x99, A: 255}
+				}
+
+				if got := out.At(x, y); got != want {
+					t.Fatalf("size %v pixel (%d,%d) = %v, want %v", size, x, y, got, want)
+				}
+			}
+		}
+	}
+}
+
 func absDiff(a, b uint8) uint8 {
 	return max(a, b) - min(a, b)
 }
@@ -302,4 +326,102 @@ func TestRenderAnimatedFramesConcurrently(t *testing.T) {
 	}
 
 	wg.Wait()
+}
+
+func TestRenderReusesPNGWhoseAlphaChannelIsOpaque(t *testing.T) {
+	// image/png never writes an alpha channel for opaque pixels.
+	var pixels bytes.Buffer
+
+	zw := zlib.NewWriter(&pixels)
+	if _, err := zw.Write([]byte{0, 10, 20, 30, 255}); err != nil {
+		t.Fatalf("compress pixels: %v", err)
+	}
+
+	if err := zw.Close(); err != nil {
+		t.Fatalf("compress pixels: %v", err)
+	}
+
+	data := slices.Concat(
+		[]byte("\x89PNG\r\n\x1a\n"),
+		pngChunk("IHDR", []byte{0, 0, 0, 1, 0, 0, 0, 1, 8, 6, 0, 0, 0}),
+		pngChunk("IDAT", pixels.Bytes()),
+		pngChunk("IEND", nil),
+	)
+
+	img, err := media.LoadBytes("opaque.png", data)
+	if err != nil {
+		t.Fatalf("load: %v", err)
+	}
+
+	_, got, err := img.Render(0, media.Transform{}, media.BgLight)
+	if err != nil {
+		t.Fatalf("render: %v", err)
+	}
+
+	if !bytes.Equal(got, data) {
+		t.Fatal("expected the original PNG bytes")
+	}
+}
+
+func TestRenderReportsCorruptPixelsFoundLate(t *testing.T) {
+	data := slices.Concat(
+		[]byte("\x89PNG\r\n\x1a\n"),
+		pngChunk("IHDR", []byte{0, 0, 0, 3, 0, 0, 0, 2, 8, 2, 0, 0, 0}),
+		pngChunk("IDAT", []byte("not a zlib stream")),
+		pngChunk("IEND", nil),
+	)
+
+	img, err := media.LoadBytes("corrupt.png", data)
+	if err != nil {
+		t.Fatalf("load: %v", err)
+	}
+
+	if _, _, err := img.Render(0, media.Transform{Rotate: 90}, media.BgDark); err == nil {
+		t.Fatal("expected render error")
+	}
+
+	if size := img.FrameImage(0).Bounds().Size(); size != image.Pt(3, 2) {
+		t.Fatalf("frame size = %v, want 3x2", size)
+	}
+}
+
+func TestStaticPNGDecodesOnceUnderConcurrentUse(t *testing.T) {
+	src := numberedImage(3, 2)
+	src.SetNRGBA(0, 0, color.NRGBA{})
+
+	img, original := loadPNG(t, src)
+	frames := make([]image.Image, 8)
+
+	var wg sync.WaitGroup
+	for i := range frames {
+		wg.Go(func() {
+			frames[i] = img.FrameImage(i)
+
+			_, data, err := img.Render(0, media.Transform{}, media.BgDark)
+			if err != nil || !bytes.Equal(data, original) {
+				t.Errorf("untransformed render changed the PNG: %v", err)
+			}
+
+			if _, _, err := img.Render(
+				0,
+				media.Transform{FlipH: true},
+				media.BgChecker,
+			); err != nil {
+				t.Errorf("render: %v", err)
+			}
+		})
+	}
+
+	wg.Wait()
+
+	for _, frame := range frames {
+		if frame != frames[0] {
+			t.Fatal("expected every caller to share one decoded image")
+		}
+	}
+
+	requirePixels(t, frames[0], [][]color.NRGBA{
+		{{}, {R: 2, A: 255}, {R: 3, A: 255}},
+		{{R: 4, A: 255}, {R: 5, A: 255}, {R: 6, A: 255}},
+	})
 }

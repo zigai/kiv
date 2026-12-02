@@ -9,6 +9,7 @@ import (
 	"image"
 	"image/color"
 	"image/png"
+	"io"
 	"slices"
 )
 
@@ -35,22 +36,28 @@ const (
 	opaque     = 0xff
 )
 
-var (
-	errICO       = errors.New("invalid ico")
-	pngSignature = []byte("\x89PNG\r\n\x1a\n")
-)
+var errICO = errors.New("invalid ico")
 
 type icoEntry struct {
 	width  int
 	height int
 	bpp    int
-	data   []byte
+	offset int64
+	size   int64
+}
+
+type dibLayout struct {
+	width        int
+	height       int
+	bpp          int
+	paletteStart uint64
+	pixelStart   uint64
+	pixelEnd     uint64
 }
 
 type dib struct {
-	width   int
-	height  int
-	bpp     int
+	dibLayout
+
 	palette []byte
 	pixels  []byte // bottom-up XOR rows
 	mask    []byte // bottom-up AND rows; empty when absent
@@ -63,13 +70,14 @@ func isICO(data []byte) bool {
 }
 
 func decodeICO(data []byte) (image.Image, error) {
-	entry, err := bestICOEntry(data)
+	entry, err := bestICOEntry(io.NewSectionReader(bytes.NewReader(data), 0, int64(len(data))))
 	if err != nil {
 		return nil, err
 	}
 
-	if bytes.HasPrefix(entry.data, pngSignature) {
-		img, err := png.Decode(bytes.NewReader(entry.data))
+	content := data[entry.offset:][:entry.size]
+	if bytes.HasPrefix(content, pngSignature) {
+		img, err := png.Decode(bytes.NewReader(content))
 		if err != nil {
 			return nil, fmt.Errorf("decode ico png: %w", err)
 		}
@@ -77,7 +85,7 @@ func decodeICO(data []byte) (image.Image, error) {
 		return img, nil
 	}
 
-	bitmap, err := parseDIB(entry.data)
+	bitmap, err := parseDIB(content)
 	if err != nil {
 		return nil, err
 	}
@@ -85,34 +93,53 @@ func decodeICO(data []byte) (image.Image, error) {
 	return bitmap.decode(), nil
 }
 
-func icoDimensions(data []byte) (int, int, error) {
-	entry, err := bestICOEntry(data)
+func icoDimensions(r *io.SectionReader) (int, int, error) {
+	entry, err := bestICOEntry(r)
 	if err != nil {
 		return 0, 0, err
 	}
 
-	if bytes.HasPrefix(entry.data, pngSignature) {
-		return pngDimensions(entry.data)
-	}
+	content := io.NewSectionReader(r, entry.offset, entry.size)
 
-	bitmap, err := parseDIB(entry.data)
+	header, err := readRange(content, 0, min(entry.size, dibHeaderSize))
 	if err != nil {
 		return 0, 0, err
 	}
 
-	return bitmap.width, bitmap.height, nil
+	if bytes.HasPrefix(header, pngSignature) {
+		return pngDimensions(content)
+	}
+
+	layout, err := parseDIBLayout(header, entry.size)
+	if err != nil {
+		return 0, 0, err
+	}
+
+	return layout.width, layout.height, nil
 }
 
-func bestICOEntry(data []byte) (icoEntry, error) {
-	if !isICO(data) {
+func bestICOEntry(r *io.SectionReader) (icoEntry, error) {
+	header, err := readRange(r, 0, min(r.Size(), icoHeaderSize+icoEntrySize))
+	if err != nil {
+		return icoEntry{}, err
+	}
+
+	if !isICO(header) {
 		return icoEntry{}, fmt.Errorf("%w: missing header", errICO)
 	}
 
-	count := int(binary.LittleEndian.Uint16(data[4:]))
+	count := int(binary.LittleEndian.Uint16(header[4:]))
 	entries := make([]icoEntry, 0, count)
 
-	for raw := range slices.Chunk(data[icoHeaderSize:], icoEntrySize) {
-		if len(entries) == count || len(raw) < icoEntrySize {
+	directory, err := readRange(
+		r, icoHeaderSize, min(r.Size()-icoHeaderSize, int64(count)*icoEntrySize),
+	)
+	if err != nil {
+		return icoEntry{}, err
+	}
+
+	for raw := range slices.Chunk(directory, icoEntrySize) {
+		if len(raw) < icoEntrySize {
 			break
 		}
 
@@ -120,7 +147,8 @@ func bestICOEntry(data []byte) (icoEntry, error) {
 			width:  int(raw[0]),
 			height: int(raw[1]),
 			bpp:    int(binary.LittleEndian.Uint16(raw[6:])),
-			data:   nil,
+			offset: 0,
+			size:   0,
 		}
 		if entry.width == 0 {
 			entry.width = icoFullSize
@@ -130,11 +158,12 @@ func bestICOEntry(data []byte) (icoEntry, error) {
 			entry.height = icoFullSize
 		}
 
-		size := uint64(binary.LittleEndian.Uint32(raw[8:]))
-		offset := uint64(binary.LittleEndian.Uint32(raw[12:]))
+		size := int64(binary.LittleEndian.Uint32(raw[8:]))
+		offset := int64(binary.LittleEndian.Uint32(raw[12:]))
 
-		if offset+size <= uint64(len(data)) {
-			entry.data = data[offset : offset+size]
+		// Entries outside the file keep a zero size and lose to readable ones.
+		if offset+size <= r.Size() {
+			entry.offset, entry.size = offset, size
 		}
 
 		entries = append(entries, entry)
@@ -142,22 +171,40 @@ func bestICOEntry(data []byte) (icoEntry, error) {
 
 	best := slices.MaxFunc(entries, func(a, b icoEntry) int {
 		return cmp.Or(
-			cmp.Compare(min(len(a.data), 1), min(len(b.data), 1)),
+			cmp.Compare(min(a.size, 1), min(b.size, 1)),
 			cmp.Compare(a.width*a.height, b.width*b.height),
 			cmp.Compare(a.bpp, b.bpp),
 		)
 	})
-	if len(best.data) == 0 {
+	if best.size == 0 {
 		return icoEntry{}, fmt.Errorf("%w: no readable entries", errICO)
 	}
 
 	return best, nil
 }
 
-//nolint:cyclop // linear header validation
 func parseDIB(data []byte) (dib, error) {
+	layout, err := parseDIBLayout(data, int64(len(data)))
+	if err != nil {
+		return dib{}, err
+	}
+
+	mask := data[layout.pixelEnd:]
+	if len(mask) < dibStride(layout.width, 1)*layout.height {
+		mask = nil
+	}
+
+	return dib{
+		dibLayout: layout,
+		palette:   data[layout.paletteStart:layout.pixelStart],
+		pixels:    data[layout.pixelStart:layout.pixelEnd],
+		mask:      mask,
+	}, nil
+}
+
+func parseDIBLayout(data []byte, size int64) (dibLayout, error) {
 	if len(data) < dibHeaderSize {
-		return dib{}, fmt.Errorf("%w: truncated bitmap header", errICO)
+		return dibLayout{}, fmt.Errorf("%w: truncated bitmap header", errICO)
 	}
 
 	headerSize := uint64(binary.LittleEndian.Uint32(data))
@@ -168,15 +215,15 @@ func parseDIB(data []byte) (dib, error) {
 	paletteSize := uint64(binary.LittleEndian.Uint32(data[32:]))
 
 	if headerSize < dibHeaderSize || compression != 0 {
-		return dib{}, fmt.Errorf("%w: unsupported bitmap encoding", errICO)
+		return dibLayout{}, fmt.Errorf("%w: unsupported bitmap encoding", errICO)
 	}
 
 	if width <= 0 || height <= 0 || width > icoMaxDimension || height > icoMaxDimension {
-		return dib{}, fmt.Errorf("%w: bitmap size %dx%d", errICO, width, height)
+		return dibLayout{}, fmt.Errorf("%w: bitmap size %dx%d", errICO, width, height)
 	}
 
 	if !slices.Contains([]int{bpp1, bpp4, bpp8, bpp16, bpp24, bpp32}, bpp) {
-		return dib{}, fmt.Errorf("%w: %d bits per pixel", errICO, bpp)
+		return dibLayout{}, fmt.Errorf("%w: %d bits per pixel", errICO, bpp)
 	}
 
 	if paletteSize == 0 && bpp <= bpp8 {
@@ -186,22 +233,17 @@ func parseDIB(data []byte) (dib, error) {
 	pixelStart := headerSize + paletteSize*paletteEntrySize
 	pixelEnd := pixelStart + uint64(dibStride(width, bpp))*uint64(height)
 
-	if pixelEnd > uint64(len(data)) {
-		return dib{}, fmt.Errorf("%w: truncated bitmap", errICO)
+	if pixelEnd > uint64(size) {
+		return dibLayout{}, fmt.Errorf("%w: truncated bitmap", errICO)
 	}
 
-	mask := data[pixelEnd:]
-	if len(mask) < dibStride(width, 1)*height {
-		mask = nil
-	}
-
-	return dib{
-		width:   width,
-		height:  height,
-		bpp:     bpp,
-		palette: data[headerSize:pixelStart],
-		pixels:  data[pixelStart:pixelEnd],
-		mask:    mask,
+	return dibLayout{
+		width:        width,
+		height:       height,
+		bpp:          bpp,
+		paletteStart: headerSize,
+		pixelStart:   pixelStart,
+		pixelEnd:     pixelEnd,
 	}, nil
 }
 

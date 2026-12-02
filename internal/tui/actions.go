@@ -246,6 +246,7 @@ func (v *viewer) forget(index int) tea.Cmd {
 	v.paths = slices.Delete(v.paths, index, index+1)
 
 	delete(v.marked, path)
+	delete(v.preloaded, path)
 	delete(v.decoded, path)
 	delete(v.inFlight, path)
 	delete(v.transforms, path)

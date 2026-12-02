@@ -52,13 +52,26 @@ func (img *Image) IsAnimated() bool {
 }
 
 // FrameImage returns the pixels of frame idx, wrapping around the frame count.
-// Static images return SourceImage for every index.
+// Static images return the same pixels for every index, decoding them on first
+// use. Pixels that turn out to be corrupt yield a transparent image.
 func (img *Image) FrameImage(idx int) image.Image {
-	if !img.IsAnimated() {
-		return img.SourceImage
+	frame, err := img.decodeFrame(idx)
+	if err != nil {
+		return image.NewNRGBA(image.Rect(0, 0, img.Width, img.Height))
 	}
 
-	return img.Frames[img.wrapFrame(idx)].Image
+	return frame
+}
+
+func (img *Image) decodeFrame(idx int) (image.Image, error) {
+	switch {
+	case img.IsAnimated():
+		return img.Frames[img.wrapFrame(idx)].Image, nil
+	case img.decodeStill != nil:
+		return img.decodeStill()
+	default:
+		return img.SourceImage, nil
+	}
 }
 
 func (img *Image) wrapFrame(idx int) int {

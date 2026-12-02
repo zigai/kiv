@@ -67,9 +67,21 @@ func DetectProtocol(fd int, passthrough bool) Protocol {
 		return ProtocolKitty
 	}
 
+	return ParseProtocolResponse(queryTerminal(fd, wrap(graphicsQuery, passthrough), passthrough))
+}
+
+func ParseProtocolResponse(resp []byte) Protocol {
+	if bytes.Contains(resp, []byte(graphicsOK)) {
+		return ProtocolKitty
+	}
+
+	return ProtocolHalfblock
+}
+
+func queryTerminal(fd int, query string, passthrough bool) []byte {
 	original, err := unix.IoctlGetTermios(fd, ioctlGetTermios)
 	if err != nil {
-		return ProtocolHalfblock
+		return nil
 	}
 
 	// Flushing on restore drops replies that arrive after the probe stops reading.
@@ -82,23 +94,15 @@ func DetectProtocol(fd int, passthrough bool) Protocol {
 
 	err = unix.IoctlSetTermios(fd, ioctlSetTermios, &raw)
 	if err != nil {
-		return ProtocolHalfblock
+		return nil
 	}
 
-	err = writeAll(fd, []byte(wrap(graphicsQuery, passthrough)+deviceAttrQuery))
+	err = writeAll(fd, []byte(query+deviceAttrQuery))
 	if err != nil {
-		return ProtocolHalfblock
+		return nil
 	}
 
-	return ParseProtocolResponse(readProbeResponse(fd, passthrough))
-}
-
-func ParseProtocolResponse(resp []byte) Protocol {
-	if bytes.Contains(resp, []byte(graphicsOK)) {
-		return ProtocolKitty
-	}
-
-	return ProtocolHalfblock
+	return readProbeResponse(fd, passthrough)
 }
 
 func readProbeResponse(fd int, passthrough bool) []byte {

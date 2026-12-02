@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"strconv"
 	"strings"
 	"time"
 
@@ -15,10 +16,21 @@ import (
 )
 
 const (
-	chunkBytes     = 3072 // encodes to exactly 4096 base64 chars
-	defaultCellW   = 10
-	defaultCellH   = 20
-	tmuxQueryLimit = 500 * time.Millisecond
+	chunkBytes        = 3072 // encodes to exactly 4096 base64 chars
+	encodedChunkBytes = 4096
+	headerBytes       = 64
+	defaultCellW      = 10
+	defaultCellH      = 20
+	tmuxQueryLimit    = 500 * time.Millisecond
+)
+
+const (
+	apcStart     = "\x1b_G"
+	apcEnd       = "\x1b\\"
+	tmuxAPCStart = "\x1bPtmux;\x1b\x1b_G"
+	tmuxAPCEnd   = "\x1b\x1b\\\x1b\\"
+	moreChunks   = "m=1;"
+	lastChunk    = "m=0;"
 )
 
 // DetectCellPixels queries the terminal pixel dimensions via TIOCGWINSZ and
@@ -50,7 +62,8 @@ func ShouldPassthrough() bool {
 	ctx, cancel := context.WithTimeout(context.Background(), tmuxQueryLimit)
 	defer cancel()
 
-	out, err := exec.CommandContext(ctx, "tmux", "display-message", "-p", "#{image_support}").Output()
+	out, err := exec.CommandContext(ctx, "tmux", "display-message", "-p", "#{image_support}").
+		Output()
 	if err != nil {
 		return true
 	}
@@ -65,26 +78,44 @@ func UploadPNG(id uint32, pngData []byte, passthrough bool) string {
 		return ""
 	}
 
-	var b strings.Builder
-	b.Grow(len(pngData)*4/3 + 256)
+	// Base64 never contains ESC, so only the fixed framing needs tmux escaping.
+	start, end := apcStart, apcEnd
+	if passthrough {
+		start, end = tmuxAPCStart, tmuxAPCEnd
+	}
+
+	var (
+		hdrBuf [headerBytes]byte
+		b64Buf [encodedChunkBytes]byte
+		b      strings.Builder
+	)
+
+	header := append(hdrBuf[:0], "a=t,f=100,i="...)
+	header = strconv.AppendUint(header, uint64(id), 10)
+	header = append(header, ",q=2,"...)
+
+	chunks := (len(pngData) + chunkBytes - 1) / chunkBytes
+	chunkOverhead := len(start) + len(moreChunks) + len(end)
+	b.Grow(len(header) + base64.StdEncoding.EncodedLen(len(pngData)) + chunks*chunkOverhead)
 
 	for offset := 0; offset < len(pngData); offset += chunkBytes {
-		end := min(offset+chunkBytes, len(pngData))
-		more := 0
-		if end < len(pngData) {
-			more = 1
-		}
+		chunk := pngData[offset:min(offset+chunkBytes, len(pngData))]
 
-		encoded := base64.StdEncoding.EncodeToString(pngData[offset:end])
+		b.WriteString(start)
 
-		var apc string
 		if offset == 0 {
-			apc = fmt.Sprintf("\x1b_Ga=t,f=100,i=%d,q=2,m=%d;%s\x1b\\", id, more, encoded)
-		} else {
-			apc = fmt.Sprintf("\x1b_Gm=%d;%s\x1b\\", more, encoded)
+			b.Write(header)
 		}
 
-		b.WriteString(wrap(apc, passthrough))
+		if offset+len(chunk) < len(pngData) {
+			b.WriteString(moreChunks)
+		} else {
+			b.WriteString(lastChunk)
+		}
+
+		base64.StdEncoding.Encode(b64Buf[:], chunk)
+		b.Write(b64Buf[:base64.StdEncoding.EncodedLen(len(chunk))])
+		b.WriteString(end)
 	}
 
 	return b.String()
@@ -94,7 +125,8 @@ func UploadPNG(id uint32, pngData []byte, passthrough bool) string {
 // stretched to the given cell box, wrapped in synchronized output and cursor
 // save/restore so Bubble Tea's cursor position is untouched.
 func Place(id, placementID uint32, p viewport.Placement, passthrough bool) string {
-	if id == 0 || placementID == 0 || p.DstCols <= 0 || p.DstRows <= 0 || p.SrcW <= 0 || p.SrcH <= 0 {
+	if id == 0 || placementID == 0 || p.DstCols <= 0 || p.DstRows <= 0 || p.SrcW <= 0 ||
+		p.SrcH <= 0 {
 		return ""
 	}
 

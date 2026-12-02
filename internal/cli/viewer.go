@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/signal"
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/spf13/cobra"
@@ -104,8 +105,18 @@ func (o *rootOptions) view(
 		opts.ProtocolFallback = opts.Protocol == kitty.ProtocolHalfblock
 	}
 
+	if opts.Protocol == kitty.ProtocolKitty && !opts.Passthrough {
+		opts.LocalTransport = kitty.ProbeLocalTransport(fd)
+	}
+
+	// A closed terminal window must not skip the cleanup in model.Close.
+	ctx, stop := signal.NotifyContext(cmd.Context(), unix.SIGHUP)
+	defer stop()
+
 	model := tui.NewModel(opts)
 	defer model.Close()
+
+	programOptions = append(programOptions, tea.WithContext(ctx))
 
 	final, err := tea.NewProgram(model, programOptions...).Run()
 	if errors.Is(err, tea.ErrProgramKilled) {

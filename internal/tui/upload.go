@@ -1,0 +1,179 @@
+package tui
+
+import (
+	"fmt"
+	"os"
+	"path/filepath"
+
+	tea "charm.land/bubbletea/v2"
+
+	"github.com/zigai/kiv/internal/kitty"
+	"github.com/zigai/kiv/internal/media"
+)
+
+const maxConcurrentRenders = 3
+
+// frameUpload is a transmit sequence and the shared memory object it names, if
+// any. An upload that is never sent must be discarded.
+//
+//exhaustruct:optional
+type frameUpload struct {
+	seq     string
+	shmPath string
+}
+
+type renderTarget struct {
+	img *media.Image // a reload produces a new image for the same key
+	key uploadKey
+}
+
+type frameUploadedMsg struct {
+	target renderTarget
+	id     uint32
+	upload frameUpload
+	err    error
+}
+
+// frameEncoder prepares uploads away from the UI goroutine.
+type frameEncoder struct {
+	passthrough    bool
+	localTransport bool
+	shared         *sharedPixels
+}
+
+func (e frameEncoder) encode(target renderTarget, id uint32) (frameUpload, error) {
+	img, key := target.img, target.key
+
+	if e.localTransport {
+		if path, ok := readablePNG(img, key); ok {
+			return frameUpload{seq: kitty.UploadFile(id, path)}, nil
+		}
+
+		pixels := img.RenderImage(key.frame, key.transform, key.bg)
+
+		// The PNG path below works without shared memory, such as when it is full.
+		if upload, err := e.shared.upload(id, pixels); err == nil {
+			return upload, nil
+		}
+	}
+
+	_, pngBytes, err := img.Render(key.frame, key.transform, key.bg)
+	if err != nil {
+		return frameUpload{}, fmt.Errorf("prepare upload: %w", err)
+	}
+
+	return frameUpload{seq: kitty.UploadPNG(id, pngBytes, e.passthrough)}, nil
+}
+
+// readablePNG returns the path of a file that the terminal can read to show
+// exactly what img would render for key.
+func readablePNG(img *media.Image, key uploadKey) (string, bool) {
+	untouched := key.transform.IsIdentity() && (key.bg == media.BgDark || !img.HasAlpha)
+	if !untouched || img.IsAnimated() || img.Format != "PNG" ||
+		img.EXIF.Orientation > 1 || key.path == StdinPath {
+		return "", false
+	}
+
+	return unchangedFile(img, key.path)
+}
+
+func unchangedFile(img *media.Image, path string) (string, bool) {
+	abs, err := filepath.Abs(path)
+	if err != nil {
+		return "", false
+	}
+
+	// Paths such as /dev/fd/3 name a different file in the terminal's process.
+	resolved, err := filepath.EvalSymlinks(abs)
+	if err != nil {
+		return "", false
+	}
+
+	// The file may have been replaced since it was loaded.
+	info, err := os.Stat(resolved)
+	unchanged := err == nil && info.Mode().IsRegular() &&
+		info.Size() == img.FileSize && info.ModTime().Equal(img.ModTime)
+
+	return resolved, unchanged
+}
+
+func (v *viewer) startFrameUpload(key uploadKey) tea.Cmd {
+	target := renderTarget{img: v.active, key: key}
+
+	// Renders cannot be canceled, so holding a key must not start one for every
+	// view passed. handleFrameUploaded retries when a slot frees up.
+	if _, busy := v.renders[target]; busy || len(v.renders) >= maxConcurrentRenders {
+		return nil
+	}
+
+	v.nextKittyID++
+	v.renders[target] = struct{}{}
+	id, encoder := v.nextKittyID, v.encoder
+
+	return func() tea.Msg {
+		upload, err := encoder.encode(target, id)
+
+		return frameUploadedMsg{target: target, id: id, upload: upload, err: err}
+	}
+}
+
+func (v *viewer) handleFrameUploaded(msg frameUploadedMsg) tea.Cmd {
+	delete(v.renders, msg.target)
+
+	active := msg.target.img == v.active
+	current := active && msg.target.key == v.currentUploadKey()
+	next, hasNext := v.nextFrameKey()
+
+	switch {
+	case msg.err != nil && current:
+		return v.failDisplay(msg.err)
+	case msg.err != nil:
+		return v.uploadMissingFrame()
+	case current:
+		v.storeUpload(msg)
+
+		return tea.Batch(v.showFrame(), v.scheduleFrame())
+	case active && hasNext && msg.target.key == next:
+		seq := v.storeUpload(msg).takeUnsent()
+
+		return tea.Batch(rawCmd(seq+v.evictUploads()), v.uploadMissingFrame())
+	default:
+		v.encoder.shared.discard(msg.upload.shmPath)
+
+		return v.uploadMissingFrame()
+	}
+}
+
+func (v *viewer) storeUpload(msg frameUploadedMsg) *gpuUpload {
+	v.useClock++
+	upload := &gpuUpload{
+		id:       msg.id,
+		lastUse:  v.useClock,
+		animated: msg.target.img.IsAnimated(),
+		unsent:   msg.upload,
+	}
+	v.uploads[msg.target.key] = upload
+
+	return upload
+}
+
+func (v *viewer) uploadMissingFrame() tea.Cmd {
+	if v.frameReady() {
+		return nil
+	}
+
+	return v.showFrame()
+}
+
+func (v *viewer) frameReady() bool {
+	_, ok := v.uploads[v.currentUploadKey()]
+
+	return ok || v.protocol == kitty.ProtocolHalfblock
+}
+
+func (u *gpuUpload) takeUnsent() string {
+	seq := u.unsent.seq
+	u.unsent = frameUpload{}
+
+	return seq
+}
