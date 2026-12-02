@@ -5,358 +5,230 @@ import (
 	"errors"
 	"fmt"
 	"image"
-	_ "image/gif"
-	_ "image/jpeg"
 	"image/png"
 	"math"
 	"os"
 	"path/filepath"
 	"slices"
-	"strings"
+	"sync"
+	"time"
 
-	_ "golang.org/x/image/bmp"
 	"golang.org/x/image/draw"
-	_ "golang.org/x/image/tiff"
-	_ "golang.org/x/image/webp"
 )
 
 var (
 	ErrNoImages    = errors.New("no supported images found")
 	ErrUnsupported = errors.New("unsupported image format")
+	ErrInvalidSize = errors.New("invalid thumbnail size")
 )
 
-// Image holds a decoded image ready for Kitty graphics upload.
+// Image holds a decoded, auto-oriented image ready for Kitty graphics upload.
+// Width and Height describe the pixels after EXIF orientation.
 type Image struct {
-	Path     string
-	Width    int
-	Height   int
-	Format   string
-	FileSize int64
-	PNGBytes []byte
+	Path        string
+	Width       int
+	Height      int
+	Format      string
+	FileSize    int64
+	ModTime     time.Time // zero for images loaded from bytes
+	ColorModel  string    // pixel format of the source, such as "YCbCr"
+	HasAlpha    bool      // at least one pixel is not fully opaque
+	EXIF        EXIF
+	PNGBytes    []byte // untransformed PNG; frame 0 for animations
+	SourceImage image.Image
+	Frames      []Frame // set only for animated images
+	LoopCount   int     // total number of plays; 0 = infinite
+
+	framePNGMu sync.Mutex
 }
 
-func IsSupportedExtension(path string) bool {
-	switch strings.ToLower(filepath.Ext(path)) {
-	case ".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp", ".tif", ".tiff":
-		return true
-	default:
-		return false
-	}
-}
-
-// Discover resolves file and directory arguments into an ordered list of image
-// paths and the starting index. When a single file is passed and
-// includeSiblings is true, natural-sorted sibling images in the same directory
-// are included so gallery navigation works immediately.
-func Discover(paths []string, includeSiblings bool) ([]string, int, error) {
-	if len(paths) == 0 {
-		return nil, 0, ErrNoImages
-	}
-
-	if len(paths) == 1 {
-		abs, err := filepath.Abs(paths[0])
-		if err != nil {
-			return nil, 0, fmt.Errorf("resolve path %q: %w", paths[0], err)
-		}
-
-		info, err := os.Stat(abs)
-		if err != nil {
-			return nil, 0, fmt.Errorf("stat %q: %w", paths[0], err)
-		}
-
-		if !info.IsDir() {
-			if !includeSiblings {
-				return []string{abs}, 0, nil
-			}
-
-			siblings, err := listDirImages(filepath.Dir(abs))
-			if err != nil {
-				return []string{abs}, 0, nil
-			}
-
-			idx := slices.Index(siblings, abs)
-			if idx < 0 {
-				return []string{abs}, 0, nil
-			}
-
-			return siblings, idx, nil
-		}
-
-		imgs, err := listDirImages(abs)
-		if err != nil {
-			return nil, 0, err
-		}
-
-		if len(imgs) == 0 {
-			return nil, 0, fmt.Errorf("%w in %s", ErrNoImages, paths[0])
-		}
-
-		return imgs, 0, nil
-	}
-
-	seen := make(map[string]struct{}, len(paths))
-	result := make([]string, 0, len(paths))
-
-	addUnique := func(p string) {
-		if _, ok := seen[p]; ok {
-			return
-		}
-
-		seen[p] = struct{}{}
-		result = append(result, p)
-	}
-
-	for _, raw := range paths {
-		abs, err := filepath.Abs(raw)
-		if err != nil {
-			return nil, 0, fmt.Errorf("resolve path %q: %w", raw, err)
-		}
-
-		info, err := os.Stat(abs)
-		if err != nil {
-			return nil, 0, fmt.Errorf("stat %q: %w", raw, err)
-		}
-
-		if info.IsDir() {
-			imgs, err := listDirImages(abs)
-			if err != nil {
-				return nil, 0, err
-			}
-
-			for _, img := range imgs {
-				addUnique(img)
-			}
-
-			continue
-		}
-
-		addUnique(abs)
-	}
-
-	if len(result) == 0 {
-		return nil, 0, ErrNoImages
-	}
-
-	return result, 0, nil
-}
-
-// Dimensions reads only the image header to return pixel width and height.
+// Dimensions returns the pixel width and height after EXIF orientation. SVG
+// files report the size they are rasterized at.
 func Dimensions(path string) (int, int, error) {
-	f, err := os.Open(path)
+	src, err := openSource(path)
 	if err != nil {
-		return 0, 0, fmt.Errorf("open %q: %w", path, err)
+		return 0, 0, err
 	}
-	defer f.Close()
 
-	cfg, _, err := image.DecodeConfig(f)
+	w, h, err := src.dimensions()
 	if err != nil {
 		return 0, 0, fmt.Errorf("decode header %q: %w", path, err)
 	}
 
-	if cfg.Width <= 0 || cfg.Height <= 0 {
-		return 0, 0, fmt.Errorf("%w: invalid dimensions %dx%d", ErrUnsupported, cfg.Width, cfg.Height)
+	return w, h, nil
+}
+
+// DimensionsBytes is [Dimensions] for in-memory image data.
+func DimensionsBytes(data []byte) (int, int, error) {
+	src, err := newSource("", data)
+	if err != nil {
+		return 0, 0, err
 	}
 
-	return cfg.Width, cfg.Height, nil
+	w, h, err := src.dimensions()
+	if err != nil {
+		return 0, 0, fmt.Errorf("decode header: %w", err)
+	}
+
+	return w, h, nil
 }
 
 // Load reads and decodes an image file, producing PNG bytes suitable for Kitty
-// f=100 transmission. Valid PNG files are passed through without re-encoding.
+// f=100 transmission. PNG files that need no EXIF rotation are passed through
+// without re-encoding.
 func Load(path string) (*Image, error) {
-	data, err := os.ReadFile(path)
+	src, err := openSource(path)
 	if err != nil {
-		return nil, fmt.Errorf("read %q: %w", path, err)
+		return nil, err
 	}
 
-	cfg, format, err := image.DecodeConfig(bytes.NewReader(data))
+	info, err := os.Stat(path)
 	if err != nil {
-		return nil, fmt.Errorf("decode header %q: %w", path, err)
+		return nil, fmt.Errorf("stat %q: %w", path, err)
 	}
 
-	if cfg.Width <= 0 || cfg.Height <= 0 {
-		return nil, fmt.Errorf("%w: invalid dimensions %dx%d", ErrUnsupported, cfg.Width, cfg.Height)
+	img, err := src.load(path)
+	if err != nil {
+		return nil, err
 	}
 
-	pngBytes := data
-	if format != "png" {
-		img, _, err := image.Decode(bytes.NewReader(data))
-		if err != nil {
-			return nil, fmt.Errorf("decode image %q: %w", path, err)
-		}
+	img.ModTime = info.ModTime()
 
-		var buf bytes.Buffer
-		enc := png.Encoder{CompressionLevel: png.BestSpeed}
-		if err := enc.Encode(&buf, img); err != nil {
-			return nil, fmt.Errorf("encode png %q: %w", path, err)
-		}
+	return img, nil
+}
 
-		pngBytes = buf.Bytes()
+// LoadBytes is [Load] for in-memory image data. displayPath becomes Image.Path
+// and its extension identifies formats that the content does not.
+func LoadBytes(displayPath string, data []byte) (*Image, error) {
+	src, err := newSource(displayPath, data)
+	if err != nil {
+		return nil, err
 	}
 
-	return &Image{
-		Path:     path,
-		Width:    cfg.Width,
-		Height:   cfg.Height,
-		Format:   strings.ToUpper(format),
-		FileSize: int64(len(data)),
-		PNGBytes: pngBytes,
-	}, nil
+	return src.load(displayPath)
 }
 
 // Thumbnail decodes an image of any supported format, scales it down to fit
 // within maxDim pixels on its longest side without upscaling, and encodes it
 // as a compact PNG alongside the original image dimensions.
 func Thumbnail(path string, maxDim int) (int, int, []byte, error) {
+	src, err := openSource(path)
+	if err != nil {
+		return 0, 0, nil, err
+	}
+
+	w, h, pngBytes, err := src.thumbnail(maxDim)
+	if err != nil {
+		return 0, 0, nil, fmt.Errorf("thumbnail %q: %w", path, err)
+	}
+
+	return w, h, pngBytes, nil
+}
+
+// ThumbnailBytes is [Thumbnail] for in-memory image data.
+func ThumbnailBytes(data []byte, maxDim int) (int, int, []byte, error) {
+	src, err := newSource("", data)
+	if err != nil {
+		return 0, 0, nil, err
+	}
+
+	return src.thumbnail(maxDim)
+}
+
+func openSource(path string) (source, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return source{}, fmt.Errorf("read %q: %w", path, err)
+	}
+
+	src, err := newSource(path, data)
+	if err != nil {
+		return source{}, err
+	}
+
+	src.file, err = filepath.Abs(path)
+	if err != nil {
+		return source{}, fmt.Errorf("resolve path %q: %w", path, err)
+	}
+
+	return src, nil
+}
+
+func (s source) load(displayPath string) (*Image, error) {
+	pic, err := s.decode(MaxAnimationFrames)
+	if err != nil {
+		return nil, fmt.Errorf("decode image %q: %w", displayPath, err)
+	}
+
+	pngBytes := pic.png
+	if pngBytes == nil {
+		pngBytes, err = encodePNG(pic.still, png.BestSpeed)
+		if err != nil {
+			return nil, fmt.Errorf("encode %q: %w", displayPath, err)
+		}
+	}
+
+	hasAlpha := !isOpaque(pic.still) || slices.ContainsFunc(pic.frames, func(f Frame) bool {
+		return !isOpaque(f.Image)
+	})
+	bounds := pic.still.Bounds()
+
+	return &Image{
+		Path:        displayPath,
+		Width:       bounds.Dx(),
+		Height:      bounds.Dy(),
+		Format:      s.format,
+		FileSize:    int64(len(s.data)),
+		ModTime:     time.Time{},
+		ColorModel:  pic.colorModel,
+		HasAlpha:    hasAlpha,
+		EXIF:        pic.exif,
+		PNGBytes:    pngBytes,
+		SourceImage: pic.still,
+		Frames:      pic.frames,
+		LoopCount:   pic.loopCount,
+		framePNGMu:  sync.Mutex{},
+	}, nil
+}
+
+func (s source) thumbnail(maxDim int) (int, int, []byte, error) {
 	if maxDim <= 0 {
-		return 0, 0, nil, fmt.Errorf("invalid thumbnail size %d", maxDim)
+		return 0, 0, nil, fmt.Errorf("%w %d", ErrInvalidSize, maxDim)
 	}
 
-	f, err := os.Open(path)
+	pic, err := s.decode(1)
 	if err != nil {
-		return 0, 0, nil, fmt.Errorf("open %q: %w", path, err)
-	}
-	defer f.Close()
-
-	img, _, err := image.Decode(f)
-	if err != nil {
-		return 0, 0, nil, fmt.Errorf("decode image %q: %w", path, err)
+		return 0, 0, nil, fmt.Errorf("decode image: %w", err)
 	}
 
-	bounds := img.Bounds()
+	out := pic.still
+	bounds := out.Bounds()
 	origW, origH := bounds.Dx(), bounds.Dy()
-	if origW <= 0 || origH <= 0 {
-		return 0, 0, nil, fmt.Errorf("%w: invalid dimensions %dx%d", ErrUnsupported, origW, origH)
-	}
 
-	out := img
-	if origW > maxDim || origH > maxDim {
-		scale := math.Min(float64(maxDim)/float64(origW), float64(maxDim)/float64(origH))
+	if longest := max(origW, origH); longest > maxDim {
+		scale := float64(maxDim) / float64(longest)
 		dstW := max(1, int(math.Round(float64(origW)*scale)))
 		dstH := max(1, int(math.Round(float64(origH)*scale)))
 		dst := image.NewNRGBA(image.Rect(0, 0, dstW, dstH))
-		draw.BiLinear.Scale(dst, dst.Bounds(), img, bounds, draw.Over, nil)
+		draw.BiLinear.Scale(dst, dst.Bounds(), out, bounds, draw.Over, nil)
 		out = dst
 	}
 
-	var buf bytes.Buffer
-	enc := png.Encoder{CompressionLevel: png.DefaultCompression}
-	if err := enc.Encode(&buf, out); err != nil {
-		return 0, 0, nil, fmt.Errorf("encode thumbnail %q: %w", path, err)
-	}
-
-	return origW, origH, buf.Bytes(), nil
-}
-
-// NaturalCompare compares strings treating embedded unsigned integers
-// numerically (case-insensitive for letters, tie-breaking by raw string).
-func NaturalCompare(a, b string) int {
-	ai, bi := 0, 0
-	al, bl := len(a), len(b)
-
-	for ai < al && bi < bl {
-		ac, bc := a[ai], b[bi]
-		if isDigit(ac) && isDigit(bc) {
-			aStart, bStart := ai, bi
-			for ai < al && isDigit(a[ai]) {
-				ai++
-			}
-			for bi < bl && isDigit(b[bi]) {
-				bi++
-			}
-
-			if cmp := compareNumericRun(a[aStart:ai], b[bStart:bi]); cmp != 0 {
-				return cmp
-			}
-
-			continue
-		}
-
-		la, lb := toLowerASCII(ac), toLowerASCII(bc)
-		if la != lb {
-			if la < lb {
-				return -1
-			}
-
-			return 1
-		}
-
-		ai++
-		bi++
-	}
-
-	if ai < al {
-		return 1
-	}
-
-	if bi < bl {
-		return -1
-	}
-
-	return strings.Compare(a, b)
-}
-
-func listDirImages(dir string) ([]string, error) {
-	entries, err := os.ReadDir(dir)
+	pngBytes, err := encodePNG(out, png.DefaultCompression)
 	if err != nil {
-		return nil, fmt.Errorf("read directory %q: %w", dir, err)
+		return 0, 0, nil, err
 	}
 
-	imgs := make([]string, 0, len(entries))
-	for _, entry := range entries {
-		if entry.IsDir() {
-			continue
-		}
-
-		name := entry.Name()
-		if !IsSupportedExtension(name) {
-			continue
-		}
-
-		imgs = append(imgs, filepath.Join(dir, name))
-	}
-
-	slices.SortFunc(imgs, func(a, b string) int {
-		return NaturalCompare(filepath.Base(a), filepath.Base(b))
-	})
-
-	return imgs, nil
+	return origW, origH, pngBytes, nil
 }
 
-func isDigit(b byte) bool {
-	return b >= '0' && b <= '9'
-}
+func encodePNG(img image.Image, level png.CompressionLevel) ([]byte, error) {
+	var buf bytes.Buffer
 
-func toLowerASCII(b byte) byte {
-	if b >= 'A' && b <= 'Z' {
-		return b + ('a' - 'A')
+	enc := png.Encoder{CompressionLevel: level, BufferPool: nil}
+	if err := enc.Encode(&buf, img); err != nil {
+		return nil, fmt.Errorf("encode png: %w", err)
 	}
 
-	return b
-}
-
-func compareNumericRun(a, b string) int {
-	ta := strings.TrimLeft(a, "0")
-	tb := strings.TrimLeft(b, "0")
-
-	if len(ta) != len(tb) {
-		if len(ta) < len(tb) {
-			return -1
-		}
-
-		return 1
-	}
-
-	if cmp := strings.Compare(ta, tb); cmp != 0 {
-		return cmp
-	}
-
-	if len(a) != len(b) {
-		if len(a) < len(b) {
-			return -1
-		}
-
-		return 1
-	}
-
-	return 0
+	return buf.Bytes(), nil
 }

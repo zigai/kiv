@@ -1,0 +1,267 @@
+package tui
+
+import (
+	"path/filepath"
+	"slices"
+
+	tea "charm.land/bubbletea/v2"
+
+	"github.com/zigai/kiv/internal/kitty"
+	"github.com/zigai/kiv/internal/media"
+	"github.com/zigai/kiv/internal/viewport"
+)
+
+const minCompareImages = 2
+
+func (v *viewer) stepImage(delta int) tea.Cmd {
+	count := len(v.paths)
+	if count <= 1 {
+		return nil
+	}
+
+	return v.jumpTo((v.index + delta + count) % count)
+}
+
+func (v *viewer) jumpTo(index int) tea.Cmd {
+	if index < 0 || index >= len(v.paths) || index == v.index {
+		return nil
+	}
+
+	if !v.compareSet {
+		v.compareIndex = v.index
+	}
+
+	v.index = index
+
+	return v.showCurrent(nil)
+}
+
+func (v *viewer) setAnchor() tea.Cmd {
+	if len(v.paths) < minCompareImages {
+		return nil
+	}
+
+	v.compareIndex = v.index
+	v.compareSet = true
+
+	return v.setStatus("anchor: " + filepath.Base(v.currentPath()))
+}
+
+func (v *viewer) toggleCompare() tea.Cmd {
+	if len(v.paths) < minCompareImages {
+		return nil
+	}
+
+	target := v.compareIndex
+	if target < 0 || target >= len(v.paths) || target == v.index {
+		target = (v.index + 1) % len(v.paths)
+	}
+
+	sync := v.pendingSync
+	if sync == nil && v.vpPath != "" {
+		current := v.vp
+		sync = &current
+	}
+
+	v.compareIndex = v.index
+	v.compareSet = true
+	v.index = target
+
+	return v.showCurrent(sync)
+}
+
+func (v *viewer) cycleBackground() tea.Cmd {
+	switch v.bg {
+	case media.BgDark:
+		v.bg = media.BgLight
+	case media.BgLight:
+		v.bg = media.BgChecker
+	case media.BgChecker:
+		v.bg = media.BgDark
+	}
+
+	return tea.Batch(v.setStatus("bg: "+v.bg.String()), v.schedulePaint(), v.showFrame())
+}
+
+func (v *viewer) applyTransform(change func(media.Transform) media.Transform) tea.Cmd {
+	if v.active == nil {
+		return nil
+	}
+
+	path := v.currentPath()
+	tr := change(v.transforms[path])
+	v.transforms[path] = tr
+
+	mode := v.vp.FitMode
+	width, height := tr.Dimensions(v.active.Width, v.active.Height)
+	v.vp = viewport.New(width, height, v.canvasCols(), v.canvasRows(), v.cellW, v.cellH)
+
+	switch mode {
+	case viewport.FitWidth:
+		v.vp.FitWidth()
+	case viewport.FitHeight:
+		v.vp.FitHeight()
+	case viewport.FitContain, viewport.FitNone:
+	}
+
+	return v.showFrame()
+}
+
+func (v *viewer) toggleBorderless() tea.Cmd {
+	v.borderless = !v.borderless
+
+	return v.relayout()
+}
+
+func (v *viewer) toggleMark() tea.Cmd {
+	path := v.currentPath()
+
+	switch {
+	case path == "":
+	case v.marked[path]:
+		delete(v.marked, path)
+	default:
+		v.marked[path] = true
+	}
+
+	return nil
+}
+
+func (v *viewer) copyPath() tea.Cmd {
+	path := v.currentPath()
+	if path == "" {
+		return nil
+	}
+
+	return tea.Batch(
+		tea.Raw(kitty.CopyTextOSC52(path, v.passthrough)),
+		v.setStatus("copied path"),
+	)
+}
+
+func (v *viewer) copyImage() tea.Cmd {
+	if v.active == nil {
+		return nil
+	}
+
+	img, key, clipboardCopy := v.active, v.currentUploadKey(), v.clipboardCopy
+
+	return func() tea.Msg {
+		_, pngBytes, err := img.Render(key.frame, key.transform, key.bg)
+		if err == nil {
+			err = clipboardCopy(pngBytes)
+		}
+
+		return copyImageResultMsg{err: err}
+	}
+}
+
+func (v *viewer) openExternally() tea.Cmd {
+	path, opener := v.currentPath(), v.opener
+
+	switch path {
+	case "":
+		return nil
+	case StdinPath:
+		return v.setStatus("cannot open stdin")
+	}
+
+	return func() tea.Msg {
+		return openResultMsg{err: opener(path)}
+	}
+}
+
+func (v *viewer) askTrash() tea.Cmd {
+	switch path := v.currentPath(); path {
+	case "":
+		return nil
+	case StdinPath:
+		return v.setStatus("cannot trash stdin")
+	default:
+		v.trashTarget = path
+	}
+
+	return v.relayoutPrompt()
+}
+
+func (v *viewer) answerTrash(confirmed bool) tea.Cmd {
+	path, trasher := v.trashTarget, v.trasher
+	v.trashTarget = ""
+	redraw := v.relayoutPrompt()
+
+	if !confirmed {
+		return redraw
+	}
+
+	return tea.Batch(redraw, func() tea.Msg {
+		return trashResultMsg{path: path, err: trasher(path)}
+	})
+}
+
+func (v *viewer) relayoutPrompt() tea.Cmd {
+	if !v.borderless {
+		return nil
+	}
+
+	return v.relayout()
+}
+
+func (v *viewer) handleTrashResult(msg trashResultMsg) tea.Cmd {
+	if msg.err != nil {
+		return v.setStatus("trash failed: " + msg.err.Error())
+	}
+
+	index := slices.Index(v.paths, msg.path)
+	if index < 0 {
+		return nil
+	}
+
+	removed := v.forget(index)
+
+	if len(v.paths) == 0 {
+		return v.quit()
+	}
+
+	cmds := []tea.Cmd{removed, v.setStatus("trashed " + filepath.Base(msg.path))}
+
+	if v.overlay == overlayPicker {
+		v.picker.refresh(v.paths)
+	}
+
+	if index == v.index {
+		v.index = min(v.index, len(v.paths)-1)
+
+		return tea.Batch(append(cmds, v.showCurrent(nil))...)
+	}
+
+	if index < v.index {
+		v.index--
+	}
+
+	return tea.Batch(cmds...)
+}
+
+func (v *viewer) forget(index int) tea.Cmd {
+	path := v.paths[index]
+	v.paths = slices.Delete(v.paths, index, index+1)
+
+	delete(v.marked, path)
+	delete(v.decoded, path)
+	delete(v.inFlight, path)
+	delete(v.transforms, path)
+
+	switch {
+	case index == v.compareIndex:
+		v.compareSet = false
+		v.compareIndex = -1
+	case index < v.compareIndex:
+		v.compareIndex--
+	}
+
+	if len(v.paths) < minCompareImages {
+		v.compareSet = false
+		v.compareIndex = -1
+	}
+
+	return v.deleteUploads(path)
+}

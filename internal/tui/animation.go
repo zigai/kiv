@@ -1,0 +1,109 @@
+package tui
+
+import (
+	"fmt"
+	"time"
+
+	tea "charm.land/bubbletea/v2"
+)
+
+type animTickMsg struct{ seq uint64 }
+
+func (v *viewer) restartAnimation() tea.Cmd {
+	v.animFrame = 0
+	v.animLoops = 0
+	v.animPlaying = v.animated()
+
+	return tea.Batch(v.showFrame(), v.scheduleFrame())
+}
+
+func (v *viewer) animated() bool {
+	return v.active != nil && v.active.IsAnimated()
+}
+
+// scheduleFrame replaces any pending tick, so calling it also pauses the timer
+// when playback is off or an overlay covers the image.
+func (v *viewer) scheduleFrame() tea.Cmd {
+	v.animSeq++
+
+	if !v.animPlaying || !v.animated() || v.overlay != overlayNone {
+		return nil
+	}
+
+	seq := v.animSeq
+
+	return tea.Tick(v.active.Frames[v.animFrame].Delay, func(time.Time) tea.Msg {
+		return animTickMsg{seq: seq}
+	})
+}
+
+func (v *viewer) handleAnimTick(msg animTickMsg) tea.Cmd {
+	if msg.seq != v.animSeq || !v.animated() {
+		return nil
+	}
+
+	next := v.animFrame + 1
+
+	if next >= len(v.active.Frames) {
+		v.animLoops++
+
+		if v.active.LoopCount > 0 && v.animLoops >= v.active.LoopCount {
+			v.animPlaying = false
+
+			return nil
+		}
+
+		next = 0
+	}
+
+	v.animFrame = next
+
+	return tea.Batch(v.showFrame(), v.scheduleFrame())
+}
+
+func (v *viewer) togglePlayback() tea.Cmd {
+	if !v.animated() {
+		return nil
+	}
+
+	if v.animPlaying {
+		v.animPlaying = false
+
+		return tea.Batch(v.scheduleFrame(), v.setStatus("paused"))
+	}
+
+	status := v.setStatus("playing")
+
+	if v.active.LoopCount > 0 && v.animLoops >= v.active.LoopCount {
+		return tea.Batch(v.restartAnimation(), status)
+	}
+
+	v.animPlaying = true
+
+	return tea.Batch(v.scheduleFrame(), status)
+}
+
+func (v *viewer) stepFrame(delta int) tea.Cmd {
+	if !v.animated() {
+		return nil
+	}
+
+	count := len(v.active.Frames)
+	v.animPlaying = false
+	v.animFrame = (v.animFrame + delta + count) % count
+
+	return tea.Batch(v.scheduleFrame(), v.showFrame())
+}
+
+func (v *viewer) frameLabel() string {
+	if !v.animated() {
+		return ""
+	}
+
+	icon := "⏸"
+	if v.animPlaying {
+		icon = "▶"
+	}
+
+	return fmt.Sprintf("%s %d/%d", icon, v.animFrame+1, len(v.active.Frames))
+}

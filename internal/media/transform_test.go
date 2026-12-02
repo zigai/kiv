@@ -1,0 +1,305 @@
+package media_test
+
+import (
+	"bytes"
+	"image"
+	"image/color"
+	"image/gif"
+	"image/png"
+	"sync"
+	"testing"
+
+	"github.com/zigai/kiv/internal/media"
+)
+
+// numberedImage stores 1..w*h in the red channel, row by row.
+func numberedImage(w, h int) *image.NRGBA {
+	img := image.NewNRGBA(image.Rect(0, 0, w, h))
+	for i := range w * h {
+		img.SetNRGBA(i%w, i/w, color.NRGBA{R: uint8(i + 1), A: 255})
+	}
+
+	return img
+}
+
+func requireNumbers(t *testing.T, img image.Image, want [][]uint8) {
+	t.Helper()
+
+	rows := make([][]color.NRGBA, len(want))
+	for y, row := range want {
+		for _, n := range row {
+			rows[y] = append(rows[y], color.NRGBA{R: n, A: 255})
+		}
+	}
+
+	requirePixels(t, img, rows)
+}
+
+func loadPNG(t *testing.T, img image.Image) (*media.Image, []byte) {
+	t.Helper()
+
+	var buf bytes.Buffer
+	if err := png.Encode(&buf, img); err != nil {
+		t.Fatalf("encode png: %v", err)
+	}
+
+	loaded, err := media.LoadBytes("sample.png", buf.Bytes())
+	if err != nil {
+		t.Fatalf("load png: %v", err)
+	}
+
+	return loaded, buf.Bytes()
+}
+
+func TestApplyTransform(t *testing.T) {
+	tests := map[string]struct {
+		tr   media.Transform
+		want [][]uint8
+	}{
+		"identity": {media.Transform{}, [][]uint8{{1, 2, 3}, {4, 5, 6}}},
+		"90":       {media.Transform{Rotate: 90}, [][]uint8{{4, 1}, {5, 2}, {6, 3}}},
+		"180":      {media.Transform{Rotate: 180}, [][]uint8{{6, 5, 4}, {3, 2, 1}}},
+		"270":      {media.Transform{Rotate: 270}, [][]uint8{{3, 6}, {2, 5}, {1, 4}}},
+		"flip h":   {media.Transform{FlipH: true}, [][]uint8{{3, 2, 1}, {6, 5, 4}}},
+		"flip v":   {media.Transform{FlipV: true}, [][]uint8{{4, 5, 6}, {1, 2, 3}}},
+		"90 then h": {
+			media.Transform{Rotate: 90, FlipH: true},
+			[][]uint8{{1, 4}, {2, 5}, {3, 6}},
+		},
+		"negative 90": {media.Transform{Rotate: -90}, [][]uint8{{3, 6}, {2, 5}, {1, 4}}},
+		"full turn":   {media.Transform{Rotate: 360}, [][]uint8{{1, 2, 3}, {4, 5, 6}}},
+		"270 then h v": {
+			media.Transform{Rotate: 270, FlipH: true, FlipV: true},
+			[][]uint8{{4, 1}, {5, 2}, {6, 3}},
+		},
+	}
+
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			requireNumbers(t, media.ApplyTransform(numberedImage(3, 2), tt.tr), tt.want)
+
+			w, h := tt.tr.Dimensions(3, 2)
+			if w != len(tt.want[0]) || h != len(tt.want) {
+				t.Fatalf("Dimensions = %dx%d, want %dx%d", w, h, len(tt.want[0]), len(tt.want))
+			}
+		})
+	}
+}
+
+func TestApplyTransformHandlesOffsetBounds(t *testing.T) {
+	sub := numberedImage(3, 2).SubImage(image.Rect(1, 0, 3, 2))
+
+	requireNumbers(
+		t,
+		media.ApplyTransform(sub, media.Transform{Rotate: 90}),
+		[][]uint8{{5, 2}, {6, 3}},
+	)
+}
+
+func TestTransformStepsActOnTheDisplayedView(t *testing.T) {
+	steps := map[string]struct {
+		step func(media.Transform) media.Transform
+		same media.Transform
+	}{
+		"rotate cw":  {media.Transform.RotateCW, media.Transform{Rotate: 90}},
+		"rotate ccw": {media.Transform.RotateCCW, media.Transform{Rotate: 270}},
+		"flip h":     {media.Transform.ToggleFlipH, media.Transform{FlipH: true}},
+		"flip v":     {media.Transform.ToggleFlipV, media.Transform{FlipV: true}},
+	}
+
+	for name, tt := range steps {
+		t.Run(name, func(t *testing.T) {
+			for _, rotate := range []int{0, 90, 180, 270} {
+				for _, flipH := range []bool{false, true} {
+					for _, flipV := range []bool{false, true} {
+						start := media.Transform{Rotate: rotate, FlipH: flipH, FlipV: flipV}
+						got := media.ApplyTransform(numberedImage(3, 2), tt.step(start))
+						want := media.ApplyTransform(
+							media.ApplyTransform(numberedImage(3, 2), start),
+							tt.same,
+						)
+
+						if !bytes.Equal(got.(*image.NRGBA).Pix, want.(*image.NRGBA).Pix) ||
+							got.Bounds() != want.Bounds() {
+							t.Fatalf("step from %+v does not match the displayed view", start)
+						}
+					}
+				}
+			}
+		})
+	}
+}
+
+func TestTransformLabel(t *testing.T) {
+	tests := map[string]media.Transform{
+		"":         {},
+		"90°":      {Rotate: 90},
+		"180°":     {Rotate: 180},
+		"H":        {FlipH: true},
+		"90° H":    {Rotate: 90, FlipH: true},
+		"270° H V": {Rotate: 270, FlipH: true, FlipV: true},
+	}
+
+	for want, tr := range tests {
+		if got := tr.Label(); got != want {
+			t.Errorf("Label(%+v) = %q, want %q", tr, got, want)
+		}
+
+		if tr.IsIdentity() != (want == "") {
+			t.Errorf("IsIdentity(%+v) = %v", tr, tr.IsIdentity())
+		}
+	}
+}
+
+func TestParseBackgroundRoundTrips(t *testing.T) {
+	for _, bg := range []media.Background{media.BgDark, media.BgLight, media.BgChecker} {
+		got, err := media.ParseBackground(bg.String())
+		if err != nil || got != bg {
+			t.Errorf("ParseBackground(%q) = %v, %v", bg, got, err)
+		}
+	}
+
+	if _, err := media.ParseBackground("plaid"); err == nil {
+		t.Error("expected error for unknown background")
+	}
+}
+
+func TestCompositeBackground(t *testing.T) {
+	src := image.NewNRGBA(image.Rect(0, 0, 9, 9))
+	src.SetNRGBA(0, 0, color.NRGBA{R: 255, A: 255})
+	src.SetNRGBA(1, 0, color.NRGBA{R: 255, A: 128})
+
+	gray := func(v uint8) color.NRGBA { return color.NRGBA{R: v, G: v, B: v, A: 255} }
+	tests := []struct {
+		bg           media.Background
+		half         color.NRGBA
+		corner, next color.NRGBA // (2,0) and (8,0), in adjacent checker squares
+	}{
+		{media.BgDark, color.NRGBA{R: 128, A: 255}, gray(0), gray(0)},
+		{media.BgLight, color.NRGBA{R: 248, G: 120, B: 120, A: 255}, gray(0xf2), gray(0xf2)},
+		{media.BgChecker, color.NRGBA{R: 229, G: 101, B: 101, A: 255}, gray(0xcc), gray(0x99)},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.bg.String(), func(t *testing.T) {
+			out := media.CompositeBackground(src, tt.bg)
+
+			for pt, want := range map[image.Point]color.NRGBA{
+				{X: 0, Y: 0}: {R: 255, A: 255},
+				{X: 1, Y: 0}: tt.half,
+				{X: 2, Y: 0}: tt.corner,
+				{X: 8, Y: 0}: tt.next,
+				{X: 8, Y: 8}: tt.corner,
+			} {
+				got := color.NRGBAModel.Convert(out.At(pt.X, pt.Y)).(color.NRGBA)
+				if absDiff(got.R, want.R) > 1 || absDiff(got.G, want.G) > 1 ||
+					absDiff(got.B, want.B) > 1 || got.A != want.A {
+					t.Errorf("pixel %v = %v, want %v", pt, got, want)
+				}
+			}
+		})
+	}
+}
+
+func absDiff(a, b uint8) uint8 {
+	return max(a, b) - min(a, b)
+}
+
+func TestRenderKeepsOriginalPNGOnlyWhenNothingChanges(t *testing.T) {
+	transparent := numberedImage(3, 2)
+	transparent.SetNRGBA(0, 0, color.NRGBA{})
+
+	opaqueImg, opaquePNG := loadPNG(t, numberedImage(3, 2))
+	alphaImg, alphaPNG := loadPNG(t, transparent)
+
+	if opaqueImg.HasAlpha || !alphaImg.HasAlpha {
+		t.Fatalf("HasAlpha = %v and %v, want false and true", opaqueImg.HasAlpha, alphaImg.HasAlpha)
+	}
+
+	tests := map[string]struct {
+		img      *media.Image
+		original []byte
+		tr       media.Transform
+		bg       media.Background
+		want     bool
+	}{
+		"opaque dark":    {opaqueImg, opaquePNG, media.Transform{}, media.BgDark, true},
+		"opaque light":   {opaqueImg, opaquePNG, media.Transform{}, media.BgLight, true},
+		"alpha dark":     {alphaImg, alphaPNG, media.Transform{}, media.BgDark, true},
+		"alpha light":    {alphaImg, alphaPNG, media.Transform{}, media.BgLight, false},
+		"opaque rotated": {opaqueImg, opaquePNG, media.Transform{Rotate: 90}, media.BgDark, false},
+	}
+
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			_, data, err := tt.img.Render(0, tt.tr, tt.bg)
+			if err != nil {
+				t.Fatalf("render: %v", err)
+			}
+
+			if got := bytes.Equal(data, tt.original); got != tt.want {
+				t.Fatalf("original PNG reused = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestRenderTransformsAndFlattens(t *testing.T) {
+	src := numberedImage(3, 2)
+	src.SetNRGBA(0, 0, color.NRGBA{})
+
+	img, _ := loadPNG(t, src)
+
+	rendered, data, err := img.Render(0, media.Transform{Rotate: 90}, media.BgLight)
+	if err != nil {
+		t.Fatalf("render: %v", err)
+	}
+
+	light := color.NRGBA{R: 0xf2, G: 0xf2, B: 0xf2, A: 255}
+	want := [][]color.NRGBA{
+		{{R: 4, A: 255}, light},
+		{{R: 5, A: 255}, {R: 2, A: 255}},
+		{{R: 6, A: 255}, {R: 3, A: 255}},
+	}
+	requirePixels(t, rendered, want)
+	requirePixels(t, decodePNG(t, data), want)
+	requirePixels(t, img.RenderImage(0, media.Transform{Rotate: 90}, media.BgLight), want)
+}
+
+func TestRenderAnimatedFramesConcurrently(t *testing.T) {
+	rect := image.Rect(0, 0, 1, 1)
+
+	img, err := media.LoadBytes("anim.gif", encodeGIF(t, &gif.GIF{
+		Image: []*image.Paletted{gifFrame(rect, redPx), gifFrame(rect, bluePx)},
+		Delay: []int{1, 1},
+	}))
+	if err != nil {
+		t.Fatalf("load gif: %v", err)
+	}
+
+	var wg sync.WaitGroup
+	for i := range 8 {
+		wg.Go(func() {
+			_, data, err := img.Render(i, media.Transform{}, media.BgDark)
+			if err != nil {
+				t.Errorf("render frame %d: %v", i, err)
+
+				return
+			}
+
+			frame, err := png.Decode(bytes.NewReader(data))
+			if err != nil {
+				t.Errorf("decode frame %d: %v", i, err)
+
+				return
+			}
+
+			want := []color.NRGBA{redPx, bluePx}[i%2]
+			if got := color.NRGBAModel.Convert(frame.At(0, 0)); got != want {
+				t.Errorf("frame %d = %v, want %v", i, got, want)
+			}
+		})
+	}
+
+	wg.Wait()
+}

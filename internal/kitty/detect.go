@@ -1,0 +1,169 @@
+package kitty
+
+import (
+	"bytes"
+	"errors"
+	"fmt"
+	"os"
+	"regexp"
+	"time"
+
+	"golang.org/x/sys/unix"
+)
+
+const (
+	ProtocolAuto Protocol = iota
+	ProtocolKitty
+	ProtocolHalfblock
+)
+
+const (
+	graphicsQuery   = "\x1b_Gi=31,s=1,v=1,a=q,t=d,f=24;AAAA\x1b\\"
+	graphicsOK      = "\x1b_Gi=31;OK"
+	deviceAttrQuery = "\x1b[c"
+	probeTimeout    = 150 * time.Millisecond
+	probeReadBytes  = 256
+)
+
+var (
+	ErrUnknownProtocol = errors.New("unknown protocol")
+
+	graphicsReply   = regexp.MustCompile(`\x1b_Gi=31;[^\x1b]*\x1b\\`)
+	deviceAttrReply = regexp.MustCompile(`\x1b\[\?[0-9;]*c`)
+)
+
+type Protocol int
+
+func (p Protocol) String() string {
+	switch p {
+	case ProtocolAuto:
+		return "auto"
+	case ProtocolKitty:
+		return "kitty"
+	case ProtocolHalfblock:
+		return "halfblock"
+	default:
+		return fmt.Sprintf("Protocol(%d)", int(p))
+	}
+}
+
+func ParseProtocol(s string) (Protocol, error) {
+	for _, p := range []Protocol{ProtocolAuto, ProtocolKitty, ProtocolHalfblock} {
+		if s == p.String() {
+			return p, nil
+		}
+	}
+
+	return ProtocolAuto, fmt.Errorf("%w %q (want auto, kitty, or halfblock)", ErrUnknownProtocol, s)
+}
+
+// DetectProtocol probes the terminal on fd for Kitty graphics support. It
+// consumes pending input on fd, so call it before anything else reads the
+// terminal. It never returns ProtocolAuto.
+func DetectProtocol(fd int, passthrough bool) Protocol {
+	// Without passthrough, ShouldPassthrough has established that tmux itself
+	// handles Kitty images.
+	if os.Getenv("TMUX") != "" && !passthrough {
+		return ProtocolKitty
+	}
+
+	original, err := unix.IoctlGetTermios(fd, ioctlGetTermios)
+	if err != nil {
+		return ProtocolHalfblock
+	}
+
+	// Flushing on restore drops replies that arrive after the probe stops reading.
+	defer func() { _ = unix.IoctlSetTermios(fd, ioctlSetTermiosFlush, original) }()
+
+	raw := *original
+	raw.Lflag &^= unix.ICANON | unix.ECHO
+	raw.Cc[unix.VMIN] = 0
+	raw.Cc[unix.VTIME] = 0
+
+	err = unix.IoctlSetTermios(fd, ioctlSetTermios, &raw)
+	if err != nil {
+		return ProtocolHalfblock
+	}
+
+	err = writeAll(fd, []byte(wrap(graphicsQuery, passthrough)+deviceAttrQuery))
+	if err != nil {
+		return ProtocolHalfblock
+	}
+
+	return ParseProtocolResponse(readProbeResponse(fd, passthrough))
+}
+
+func ParseProtocolResponse(resp []byte) Protocol {
+	if bytes.Contains(resp, []byte(graphicsOK)) {
+		return ProtocolKitty
+	}
+
+	return ProtocolHalfblock
+}
+
+func readProbeResponse(fd int, passthrough bool) []byte {
+	var resp []byte
+
+	buf := make([]byte, probeReadBytes)
+	deadline := time.Now().Add(probeTimeout)
+
+	for !probeComplete(resp, passthrough) && waitReadable(fd, deadline) {
+		n, err := unix.Read(fd, buf)
+		if errors.Is(err, unix.EINTR) || errors.Is(err, unix.EAGAIN) {
+			continue
+		}
+
+		if err != nil || n <= 0 {
+			break
+		}
+
+		resp = append(resp, buf[:n]...)
+	}
+
+	return resp
+}
+
+func probeComplete(resp []byte, passthrough bool) bool {
+	if !deviceAttrReply.Match(resp) {
+		return false
+	}
+
+	// tmux answers DA1 itself, ahead of the outer terminal's graphics reply.
+	return !passthrough || graphicsReply.Match(resp)
+}
+
+func waitReadable(fd int, deadline time.Time) bool {
+	for {
+		remaining := time.Until(deadline).Milliseconds()
+		if remaining <= 0 {
+			return false
+		}
+
+		//nolint:gosec // File descriptors fit in int32.
+		fds := []unix.PollFd{{Fd: int32(fd), Events: unix.POLLIN, Revents: 0}}
+
+		n, err := unix.Poll(fds, int(remaining))
+		if errors.Is(err, unix.EINTR) {
+			continue
+		}
+
+		return err == nil && n > 0 && fds[0].Revents&unix.POLLIN != 0
+	}
+}
+
+func writeAll(fd int, data []byte) error {
+	for written := 0; written < len(data); {
+		n, err := unix.Write(fd, data[written:])
+		if errors.Is(err, unix.EINTR) {
+			continue
+		}
+
+		if err != nil {
+			return fmt.Errorf("write terminal query: %w", err)
+		}
+
+		written += n
+	}
+
+	return nil
+}

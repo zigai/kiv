@@ -3,8 +3,11 @@ package kitty_test
 import (
 	"bytes"
 	"encoding/base64"
+	"errors"
+	"os"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/zigai/kiv/internal/kitty"
 	"github.com/zigai/kiv/internal/viewport"
@@ -84,7 +87,8 @@ func TestPlaceFormatsCropAndPassthrough(t *testing.T) {
 	}
 
 	wrapped := kitty.Place(3, 1, p, true)
-	if !strings.Contains(wrapped, "\x1bPtmux;\x1b\x1b_Ga=p,i=3,p=1") || !strings.Contains(wrapped, "\x1b\x1b\\\x1b\\") {
+	if !strings.Contains(wrapped, "\x1bPtmux;\x1b\x1b_Ga=p,i=3,p=1") ||
+		!strings.Contains(wrapped, "\x1b\x1b\\\x1b\\") {
 		t.Fatalf("expected doubled ESC inside DCS tmux passthrough: %q", wrapped)
 	}
 }
@@ -96,5 +100,89 @@ func TestDegenerateCommandsReturnEmpty(t *testing.T) {
 
 	if got := kitty.Place(1, 1, viewport.Placement{}, false); got != "" {
 		t.Fatalf("expected empty place for zero placement, got %q", got)
+	}
+}
+
+func TestParseProtocol(t *testing.T) {
+	valid := map[string]kitty.Protocol{
+		"auto":      kitty.ProtocolAuto,
+		"kitty":     kitty.ProtocolKitty,
+		"halfblock": kitty.ProtocolHalfblock,
+	}
+	for name, want := range valid {
+		got, err := kitty.ParseProtocol(name)
+		if err != nil || got != want {
+			t.Errorf("ParseProtocol(%q) = %v, %v; want %v", name, got, err, want)
+		}
+
+		if got.String() != name {
+			t.Errorf("String() = %q, want %q", got.String(), name)
+		}
+	}
+
+	for _, name := range []string{"", "sixel", "kitty "} {
+		if _, err := kitty.ParseProtocol(name); !errors.Is(err, kitty.ErrUnknownProtocol) {
+			t.Errorf("ParseProtocol(%q) error = %v, want ErrUnknownProtocol", name, err)
+		}
+	}
+}
+
+func TestParseProtocolResponse(t *testing.T) {
+	tests := []struct {
+		name string
+		resp string
+		want kitty.Protocol
+	}{
+		{"ok then DA1", "\x1b_Gi=31;OK\x1b\\\x1b[?62;c", kitty.ProtocolKitty},
+		{"DA1 then ok", "\x1b[?1;2;4c\x1b_Gi=31;OK\x1b\\", kitty.ProtocolKitty},
+		{"ok alone", "\x1b_Gi=31;OK\x1b\\", kitty.ProtocolKitty},
+		{"DA1 only", "\x1b[?62;4c", kitty.ProtocolHalfblock},
+		{"ENOENT", "\x1b_Gi=31;ENOENT:missing\x1b\\\x1b[?62c", kitty.ProtocolHalfblock},
+		{"EINVAL", "\x1b_Gi=31;EINVAL:bad\x1b\\\x1b[?62c", kitty.ProtocolHalfblock},
+		{"other image id", "\x1b_Gi=7;OK\x1b\\\x1b[?62c", kitty.ProtocolHalfblock},
+		{"empty", "", kitty.ProtocolHalfblock},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := kitty.ParseProtocolResponse([]byte(tt.resp)); got != tt.want {
+				t.Fatalf("got %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestDetectProtocolNonTTY(t *testing.T) {
+	t.Setenv("TMUX", "")
+
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	t.Cleanup(func() {
+		_ = r.Close()
+		_ = w.Close()
+	})
+
+	done := make(chan kitty.Protocol, 1)
+	fd := int(r.Fd())
+
+	go func() { done <- kitty.DetectProtocol(fd, false) }()
+
+	select {
+	case got := <-done:
+		if got != kitty.ProtocolHalfblock {
+			t.Fatalf("got %v, want halfblock", got)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("DetectProtocol hung on a pipe")
+	}
+}
+
+func TestDetectProtocolNativeTmuxSkipsProbe(t *testing.T) {
+	t.Setenv("TMUX", "/run/example,1,0")
+
+	if got := kitty.DetectProtocol(-1, false); got != kitty.ProtocolKitty {
+		t.Fatalf("got %v, want kitty", got)
 	}
 }

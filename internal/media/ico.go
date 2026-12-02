@@ -1,0 +1,289 @@
+package media
+
+import (
+	"bytes"
+	"cmp"
+	"encoding/binary"
+	"errors"
+	"fmt"
+	"image"
+	"image/color"
+	"image/png"
+	"slices"
+)
+
+const (
+	icoHeaderSize   = 6
+	icoEntrySize    = 16
+	icoFullSize     = 256 // a stored width or height of 0
+	icoMaxDimension = 1 << 14
+
+	dibHeaderSize    = 40
+	paletteEntrySize = 4
+	dibRowAlign      = 32 // bits
+	dibHeightRows    = 2  // the stored height covers the XOR and AND bitmaps
+
+	bitsPerByte = 8
+	bpp1        = 1
+	bpp4        = 4
+	bpp8        = 8
+	bpp16       = 16
+	bpp24       = 24
+	bpp32       = 32
+
+	fiveBitMax = 0x1f
+	opaque     = 0xff
+)
+
+var (
+	errICO       = errors.New("invalid ico")
+	pngSignature = []byte("\x89PNG\r\n\x1a\n")
+)
+
+type icoEntry struct {
+	width  int
+	height int
+	bpp    int
+	data   []byte
+}
+
+type dib struct {
+	width   int
+	height  int
+	bpp     int
+	palette []byte
+	pixels  []byte // bottom-up XOR rows
+	mask    []byte // bottom-up AND rows; empty when absent
+}
+
+func isICO(data []byte) bool {
+	return len(data) >= icoHeaderSize+icoEntrySize &&
+		bytes.HasPrefix(data, []byte{0, 0, 1, 0}) &&
+		binary.LittleEndian.Uint16(data[4:]) > 0
+}
+
+func decodeICO(data []byte) (image.Image, error) {
+	entry, err := bestICOEntry(data)
+	if err != nil {
+		return nil, err
+	}
+
+	if bytes.HasPrefix(entry.data, pngSignature) {
+		img, err := png.Decode(bytes.NewReader(entry.data))
+		if err != nil {
+			return nil, fmt.Errorf("decode ico png: %w", err)
+		}
+
+		return img, nil
+	}
+
+	bitmap, err := parseDIB(entry.data)
+	if err != nil {
+		return nil, err
+	}
+
+	return bitmap.decode(), nil
+}
+
+func icoDimensions(data []byte) (int, int, error) {
+	entry, err := bestICOEntry(data)
+	if err != nil {
+		return 0, 0, err
+	}
+
+	if bytes.HasPrefix(entry.data, pngSignature) {
+		return pngDimensions(entry.data)
+	}
+
+	bitmap, err := parseDIB(entry.data)
+	if err != nil {
+		return 0, 0, err
+	}
+
+	return bitmap.width, bitmap.height, nil
+}
+
+func bestICOEntry(data []byte) (icoEntry, error) {
+	if !isICO(data) {
+		return icoEntry{}, fmt.Errorf("%w: missing header", errICO)
+	}
+
+	count := int(binary.LittleEndian.Uint16(data[4:]))
+	entries := make([]icoEntry, 0, count)
+
+	for raw := range slices.Chunk(data[icoHeaderSize:], icoEntrySize) {
+		if len(entries) == count || len(raw) < icoEntrySize {
+			break
+		}
+
+		entry := icoEntry{
+			width:  int(raw[0]),
+			height: int(raw[1]),
+			bpp:    int(binary.LittleEndian.Uint16(raw[6:])),
+			data:   nil,
+		}
+		if entry.width == 0 {
+			entry.width = icoFullSize
+		}
+
+		if entry.height == 0 {
+			entry.height = icoFullSize
+		}
+
+		size := uint64(binary.LittleEndian.Uint32(raw[8:]))
+		offset := uint64(binary.LittleEndian.Uint32(raw[12:]))
+
+		if offset+size <= uint64(len(data)) {
+			entry.data = data[offset : offset+size]
+		}
+
+		entries = append(entries, entry)
+	}
+
+	best := slices.MaxFunc(entries, func(a, b icoEntry) int {
+		return cmp.Or(
+			cmp.Compare(min(len(a.data), 1), min(len(b.data), 1)),
+			cmp.Compare(a.width*a.height, b.width*b.height),
+			cmp.Compare(a.bpp, b.bpp),
+		)
+	})
+	if len(best.data) == 0 {
+		return icoEntry{}, fmt.Errorf("%w: no readable entries", errICO)
+	}
+
+	return best, nil
+}
+
+//nolint:cyclop // linear header validation
+func parseDIB(data []byte) (dib, error) {
+	if len(data) < dibHeaderSize {
+		return dib{}, fmt.Errorf("%w: truncated bitmap header", errICO)
+	}
+
+	headerSize := uint64(binary.LittleEndian.Uint32(data))
+	width := int(binary.LittleEndian.Uint32(data[4:]))
+	height := int(binary.LittleEndian.Uint32(data[8:])) / dibHeightRows
+	bpp := int(binary.LittleEndian.Uint16(data[14:]))
+	compression := binary.LittleEndian.Uint32(data[16:])
+	paletteSize := uint64(binary.LittleEndian.Uint32(data[32:]))
+
+	if headerSize < dibHeaderSize || compression != 0 {
+		return dib{}, fmt.Errorf("%w: unsupported bitmap encoding", errICO)
+	}
+
+	if width <= 0 || height <= 0 || width > icoMaxDimension || height > icoMaxDimension {
+		return dib{}, fmt.Errorf("%w: bitmap size %dx%d", errICO, width, height)
+	}
+
+	if !slices.Contains([]int{bpp1, bpp4, bpp8, bpp16, bpp24, bpp32}, bpp) {
+		return dib{}, fmt.Errorf("%w: %d bits per pixel", errICO, bpp)
+	}
+
+	if paletteSize == 0 && bpp <= bpp8 {
+		paletteSize = 1 << bpp
+	}
+
+	pixelStart := headerSize + paletteSize*paletteEntrySize
+	pixelEnd := pixelStart + uint64(dibStride(width, bpp))*uint64(height)
+
+	if pixelEnd > uint64(len(data)) {
+		return dib{}, fmt.Errorf("%w: truncated bitmap", errICO)
+	}
+
+	mask := data[pixelEnd:]
+	if len(mask) < dibStride(width, 1)*height {
+		mask = nil
+	}
+
+	return dib{
+		width:   width,
+		height:  height,
+		bpp:     bpp,
+		palette: data[headerSize:pixelStart],
+		pixels:  data[pixelStart:pixelEnd],
+		mask:    mask,
+	}, nil
+}
+
+func (d dib) decode() *image.NRGBA {
+	img := image.NewNRGBA(image.Rect(0, 0, d.width, d.height))
+	stride := dibStride(d.width, d.bpp)
+	hasAlpha := false
+
+	for y := range d.height {
+		row := d.pixels[(d.height-1-y)*stride:][:stride]
+		for x := range d.width {
+			px := d.pixel(row, x)
+			hasAlpha = hasAlpha || px.A != 0
+			img.SetNRGBA(x, y, px)
+		}
+	}
+
+	// A 32-bit bitmap with an all-zero alpha channel stores its transparency
+	// in the AND mask, like the lower bit depths.
+	if d.bpp != bpp32 || !hasAlpha {
+		d.applyMask(img)
+	}
+
+	return img
+}
+
+func (d dib) pixel(row []byte, x int) color.NRGBA {
+	switch d.bpp {
+	case bpp16:
+		v := binary.LittleEndian.Uint16(row[x*2:])
+
+		return color.NRGBA{
+			R: expand5(v >> 10), //nolint:mnd // 5-5-5 layout
+			G: expand5(v >> 5),  //nolint:mnd // 5-5-5 layout
+			B: expand5(v),
+			A: opaque,
+		}
+	case bpp24:
+		px := row[x*3:]
+
+		return color.NRGBA{R: px[2], G: px[1], B: px[0], A: opaque}
+	case bpp32:
+		px := row[x*4:]
+
+		return color.NRGBA{R: px[2], G: px[1], B: px[0], A: px[3]}
+	}
+
+	bit := x * d.bpp
+	shift := bitsPerByte - d.bpp - bit%bitsPerByte
+	index := int(row[bit/bitsPerByte]>>shift) & (1<<d.bpp - 1)
+
+	px := color.NRGBA{R: 0, G: 0, B: 0, A: opaque}
+	if entry := index * paletteEntrySize; entry+3 < len(d.palette) {
+		px.B, px.G, px.R = d.palette[entry], d.palette[entry+1], d.palette[entry+2]
+	}
+
+	return px
+}
+
+func (d dib) applyMask(img *image.NRGBA) {
+	stride := dibStride(d.width, 1)
+
+	for y := range d.height {
+		for x := range d.width {
+			alpha := uint8(opaque)
+
+			if d.mask != nil {
+				row := d.mask[(d.height-1-y)*stride:]
+				if row[x/bitsPerByte]>>(bitsPerByte-1-x%bitsPerByte)&1 == 1 {
+					alpha = 0
+				}
+			}
+
+			img.Pix[img.PixOffset(x, y)+3] = alpha
+		}
+	}
+}
+
+func dibStride(width int, bpp int) int {
+	return (width*bpp + dibRowAlign - 1) / dibRowAlign * (dibRowAlign / bitsPerByte)
+}
+
+func expand5(v uint16) uint8 {
+	return uint8((v & fiveBitMax) * opaque / fiveBitMax)
+}

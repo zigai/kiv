@@ -1,14 +1,195 @@
 package tui_test
 
 import (
+	"bytes"
+	"encoding/base64"
+	"errors"
+	"fmt"
+	"image"
+	"image/color"
+	"image/color/palette"
+	"image/gif"
+	"image/png"
+	"os"
+	"path/filepath"
+	"reflect"
+	"regexp"
+	"slices"
 	"strings"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	tea "charm.land/bubbletea/v2"
 
+	"github.com/zigai/kiv/internal/kitty"
 	"github.com/zigai/kiv/internal/media"
+	"github.com/zigai/kiv/internal/sys"
 	"github.com/zigai/kiv/internal/tui"
 )
+
+const (
+	paintWait  = 25 * time.Millisecond
+	gifDelay   = 2 * time.Second
+	statusWait = 3 * time.Second
+)
+
+var (
+	errLoad = errors.New("broken file")
+
+	ansiSequence  = regexp.MustCompile(`\x1b\[[0-9;:?]*[a-zA-Z]`)
+	uploadPayload = regexp.MustCompile(`a=t,f=100,i=\d+,q=2,m=0;([^\x1b]*)`)
+	uploadID      = regexp.MustCompile(`a=t,f=100,i=(\d+),`)
+)
+
+// session drives a model the way Bubble Tea does, running commands in
+// goroutines on the synthetic clock of a synctest bubble.
+type session struct {
+	model tea.Model
+	inbox chan tea.Msg
+	raw   strings.Builder
+	quit  bool
+}
+
+func newSession(opts tui.Options) *session {
+	if opts.CellW == 0 {
+		opts.CellW, opts.CellH = 10, 20
+	}
+
+	return &session{model: tui.NewModel(opts), inbox: make(chan tea.Msg, 4096)}
+}
+
+func newBubbleSession(t *testing.T, opts tui.Options) *session {
+	t.Helper()
+
+	// A bubble may not end while timers started by the model are pending.
+	t.Cleanup(func() { time.Sleep(time.Minute) })
+
+	return newSession(opts)
+}
+
+func (s *session) run(cmd tea.Cmd) {
+	if cmd != nil {
+		go func() { s.inbox <- cmd() }()
+	}
+}
+
+func (s *session) handle(msg tea.Msg) {
+	switch msg := msg.(type) {
+	case nil:
+	case tea.QuitMsg:
+		s.quit = true
+	case tea.RawMsg:
+		fmt.Fprint(&s.raw, msg.Msg)
+	case tea.BatchMsg:
+		for _, cmd := range msg {
+			s.run(cmd)
+		}
+	default:
+		// tea.Sequence produces an unexported slice of commands.
+		if seq := reflect.ValueOf(msg); seq.Kind() == reflect.Slice {
+			for i := range seq.Len() {
+				s.handle(seq.Index(i).Interface().(tea.Cmd)())
+			}
+
+			return
+		}
+
+		var cmd tea.Cmd
+
+		s.model, cmd = s.model.Update(msg)
+		s.run(cmd)
+	}
+}
+
+func (s *session) settle() {
+	for {
+		synctest.Wait()
+
+		select {
+		case msg := <-s.inbox:
+			s.handle(msg)
+		default:
+			return
+		}
+	}
+}
+
+// step delivers msg, lets every resulting load and placement finish, and
+// returns the raw terminal sequences that were emitted.
+func (s *session) step(msg tea.Msg) string {
+	s.raw.Reset()
+	s.handle(msg)
+	s.settle()
+
+	return s.raw.String() + s.advance(paintWait)
+}
+
+func (s *session) advance(d time.Duration) string {
+	s.raw.Reset()
+
+	for deadline := time.After(d); ; {
+		select {
+		case msg := <-s.inbox:
+			s.handle(msg)
+		case <-deadline:
+			s.settle()
+
+			return s.raw.String()
+		}
+	}
+}
+
+func (s *session) resize(width int, height int) string {
+	return s.step(tea.WindowSizeMsg{Width: width, Height: height})
+}
+
+func (s *session) press(keys ...string) string {
+	var raw strings.Builder
+
+	for _, key := range keys {
+		raw.WriteString(s.step(keyPress(key)))
+	}
+
+	return raw.String()
+}
+
+func (s *session) screen() string {
+	return ansiSequence.ReplaceAllString(s.model.View().Content, "")
+}
+
+func (s *session) footer() string {
+	lines := strings.Split(s.screen(), "\n")
+
+	return lines[len(lines)-2]
+}
+
+func (s *session) marked() []string {
+	return s.model.(tui.Model).MarkedPaths()
+}
+
+func keyPress(key string) tea.KeyPressMsg {
+	special := map[string]tea.Key{
+		"space":     {Code: tea.KeySpace, Text: " "},
+		"esc":       {Code: tea.KeyEscape},
+		"enter":     {Code: tea.KeyEnter},
+		"tab":       {Code: tea.KeyTab},
+		"up":        {Code: tea.KeyUp},
+		"down":      {Code: tea.KeyDown},
+		"right":     {Code: tea.KeyRight},
+		"home":      {Code: tea.KeyHome},
+		"end":       {Code: tea.KeyEnd},
+		"delete":    {Code: tea.KeyDelete},
+		"backspace": {Code: tea.KeyBackspace},
+		"ctrl+r":    {Code: 'r', Mod: tea.ModCtrl},
+		"ctrl+u":    {Code: 'u', Mod: tea.ModCtrl},
+	}
+	if k, ok := special[key]; ok {
+		return tea.KeyPressMsg(k)
+	}
+
+	return tea.KeyPressMsg{Code: []rune(key)[0], Text: key}
+}
 
 func fakeLoader(dims map[string][2]int) func(string) (*media.Image, error) {
 	return func(path string) (*media.Image, error) {
@@ -24,156 +205,1007 @@ func fakeLoader(dims map[string][2]int) func(string) (*media.Image, error) {
 	}
 }
 
-func collectRaw(cmd tea.Cmd) string {
-	if cmd == nil {
-		return ""
+func galleryOptions(count int) tui.Options {
+	opts := tui.Options{}
+	dims := make(map[string][2]int, count)
+
+	for i := range count {
+		path := fmt.Sprintf("/photos/img%02d.png", i+1)
+		opts.Paths = append(opts.Paths, path)
+		dims[path] = [2]int{200, 200}
 	}
 
-	msg := cmd()
-	switch m := msg.(type) {
-	case tea.RawMsg:
-		if s, ok := m.Msg.(string); ok {
-			return s
-		}
-	case tea.BatchMsg:
-		var b strings.Builder
-		for _, sub := range m {
-			b.WriteString(collectRaw(sub))
-		}
+	opts.Loader = fakeLoader(dims)
 
-		return b.String()
-	}
-
-	return ""
+	return opts
 }
 
-func step(m tea.Model, msg tea.Msg) (tea.Model, string) {
-	model, cmd := m.Update(msg)
-	var b strings.Builder
+func pngData(t *testing.T, width int, height int, fill color.Color) []byte {
+	t.Helper()
 
-	for cmd != nil {
-		res := cmd()
-		switch r := res.(type) {
-		case tea.RawMsg:
-			if s, ok := r.Msg.(string); ok {
-				b.WriteString(s)
-			}
-
-			cmd = nil
-		case tea.BatchMsg:
-			for _, sub := range r {
-				b.WriteString(collectRaw(sub))
-			}
-
-			cmd = nil
-		default:
-			model, cmd = model.Update(res)
+	img := image.NewNRGBA(image.Rect(0, 0, width, height))
+	for y := range height {
+		for x := range width {
+			img.Set(x, y, fill)
 		}
 	}
 
-	return model, b.String()
+	var buf bytes.Buffer
+	if err := png.Encode(&buf, img); err != nil {
+		t.Fatalf("encode png: %v", err)
+	}
+
+	return buf.Bytes()
+}
+
+func gifData(t *testing.T, frames int, loopCount int) []byte {
+	t.Helper()
+
+	anim := &gif.GIF{LoopCount: loopCount}
+
+	for i := range frames {
+		frame := image.NewPaletted(image.Rect(0, 0, 40, 20), palette.Plan9)
+		for p := range frame.Pix {
+			frame.Pix[p] = uint8(i + 1)
+		}
+
+		anim.Image = append(anim.Image, frame)
+		anim.Delay = append(anim.Delay, int(gifDelay/(10*time.Millisecond)))
+	}
+
+	var buf bytes.Buffer
+	if err := gif.EncodeAll(&buf, anim); err != nil {
+		t.Fatalf("encode gif: %v", err)
+	}
+
+	return buf.Bytes()
+}
+
+func bytesOptions(files map[string][]byte, paths ...string) tui.Options {
+	return tui.Options{
+		Paths:  paths,
+		Loader: func(path string) (*media.Image, error) { return media.LoadBytes(path, files[path]) },
+	}
+}
+
+func uploadedImage(t *testing.T, raw string) image.Image {
+	t.Helper()
+
+	match := uploadPayload.FindStringSubmatch(raw)
+	if match == nil {
+		t.Fatalf("no single-chunk upload in %q", raw)
+	}
+
+	data, err := base64.StdEncoding.DecodeString(match[1])
+	if err != nil {
+		t.Fatalf("decode upload: %v", err)
+	}
+
+	img, err := png.Decode(bytes.NewReader(data))
+	if err != nil {
+		t.Fatalf("decode uploaded png: %v", err)
+	}
+
+	return img
+}
+
+func requireContains(t *testing.T, text string, wants ...string) {
+	t.Helper()
+
+	for _, want := range wants {
+		if !strings.Contains(text, want) {
+			t.Fatalf("missing %q in:\n%s", want, text)
+		}
+	}
+}
+
+func requireMissing(t *testing.T, text string, unwanted ...string) {
+	t.Helper()
+
+	for _, s := range unwanted {
+		if strings.Contains(text, s) {
+			t.Fatalf("unexpected %q in:\n%s", s, text)
+		}
+	}
 }
 
 func TestSingleUploadCachedAcrossZoomPanAndCompare(t *testing.T) {
-	paths := []string{"/tmp/before.png", "/tmp/after.png"}
-	m := tui.NewModel(tui.Options{
-		Paths: paths,
-		CellW: 10,
-		CellH: 20,
-		Loader: fakeLoader(map[string][2]int{
-			paths[0]: {1600, 900},
-			paths[1]: {1600, 900},
-		}),
+	synctest.Test(t, func(t *testing.T) {
+		paths := []string{"/tmp/before.png", "/tmp/after.png"}
+		s := newBubbleSession(t, tui.Options{
+			Paths: paths,
+			Loader: fakeLoader(map[string][2]int{
+				paths[0]: {1600, 900},
+				paths[1]: {1600, 900},
+			}),
+		})
+
+		// Uploads sent before the alternate screen is up would go to the main screen.
+		s.handle(tea.WindowSizeMsg{Width: 100, Height: 40})
+		s.settle()
+		requireMissing(t, s.raw.String(), "a=t")
+
+		// The first paint tick uploads image 1 once and places it.
+		raw := s.advance(paintWait)
+		if strings.Count(raw, "a=t,f=100,i=1") != 1 || strings.Count(raw, "a=p,i=1,p=1") != 1 {
+			t.Fatalf("expected 1 upload + 1 placement on init, got %q", raw)
+		}
+
+		// Zooming with the mouse wheel emits only a=p (zero re-upload).
+		raw = s.step(tea.MouseWheelMsg{Button: tea.MouseWheelUp, X: 60, Y: 15})
+		requireContains(t, raw, "a=p,i=1,p=1")
+		requireMissing(t, raw, "a=t")
+
+		// Dragging pans without re-uploading.
+		s.step(tea.MouseClickMsg{Button: tea.MouseLeft, X: 50, Y: 20})
+		raw = s.step(tea.MouseMotionMsg{Button: tea.MouseLeft, X: 40, Y: 15})
+		requireContains(t, raw, "a=p,i=1,p=1")
+		requireMissing(t, raw, "a=t")
+		s.step(tea.MouseReleaseMsg{Button: tea.MouseLeft, X: 40, Y: 15})
+
+		zoomed := regexp.MustCompile(`x=\d+,y=\d+,w=\d+,h=\d+`).FindString(raw)
+
+		// Space toggles to after.png (uploads image 2 once) and preserves the zoomed region.
+		raw = s.press("space")
+		requireContains(t, raw, "a=t,f=100,i=2", "a=p,i=2,p=1,"+zoomed, "a=d,d=i,i=1,p=1")
+
+		// Toggling back to before.png reuses cached image 1 with ZERO re-upload.
+		raw = s.press("space")
+		requireContains(t, raw, "a=p,i=1,p=1,"+zoomed)
+		requireMissing(t, raw, "a=t")
+
+		requireContains(t, s.footer(), "CMP")
 	})
-
-	// Initial WindowSizeMsg uploads image 1 once and places it after paint tick.
-	model, raw := step(m, tea.WindowSizeMsg{Width: 100, Height: 40})
-	if strings.Count(raw, "a=t,f=100,i=1") != 1 || strings.Count(raw, "a=p,i=1,p=1") != 1 {
-		t.Fatalf("expected 1 upload + 1 placement on init, got %q", raw)
-	}
-
-	// Zooming with mouse wheel emits only a=p (zero re-upload).
-	model, raw = step(model, tea.MouseWheelMsg{Button: tea.MouseWheelUp, X: 60, Y: 15})
-	if strings.Contains(raw, "a=t") || !strings.Contains(raw, "a=p,i=1,p=1") {
-		t.Fatalf("expected crop-only a=p on wheel zoom, got %q", raw)
-	}
-
-	// Dragging pans without re-uploading.
-	model, _ = step(model, tea.MouseClickMsg{Button: tea.MouseLeft, X: 50, Y: 20})
-	model, raw = step(model, tea.MouseMotionMsg{X: 40, Y: 15})
-	if strings.Contains(raw, "a=t") || !strings.Contains(raw, "a=p,i=1,p=1") {
-		t.Fatalf("expected crop-only a=p on drag pan, got %q", raw)
-	}
-
-	model, _ = step(model, tea.MouseReleaseMsg{Button: tea.MouseLeft, X: 40, Y: 15})
-
-	// Space toggles to after.png (uploads image 2 once) and preserves zoomed state.
-	model, raw = step(model, tea.KeyPressMsg{Code: tea.KeySpace, Text: " "})
-	if !strings.Contains(raw, "a=t,f=100,i=2") || !strings.Contains(raw, "a=p,i=2,p=1") {
-		t.Fatalf("expected upload+place of image 2 on compare, got %q", raw)
-	}
-
-	// Toggling back to before.png reuses cached image 1 with ZERO re-upload.
-	model, raw = step(model, tea.KeyPressMsg{Code: tea.KeySpace, Text: " "})
-	if strings.Contains(raw, "a=t") || !strings.Contains(raw, "a=p,i=1,p=1") {
-		t.Fatalf("expected cached placement of image 1 on toggle back, got %q", raw)
-	}
-
-	// Footer still reflects zoomed state (> fit), not reset to fit.
-	view := model.View().Content
-	if !strings.Contains(view, "CMP") {
-		t.Fatalf("expected compare badge in footer: %q", view)
-	}
 }
 
 func TestHelpOverlayHidesAndRestoresPlacement(t *testing.T) {
-	paths := []string{"/tmp/one.png"}
-	m := tui.NewModel(tui.Options{
-		Paths: paths,
-		CellW: 10,
-		CellH: 20,
-		Loader: fakeLoader(map[string][2]int{
-			paths[0]: {800, 600},
-		}),
+	synctest.Test(t, func(t *testing.T) {
+		s := newBubbleSession(t, galleryOptions(1))
+		s.resize(80, 24)
+
+		requireContains(t, s.press("?"), "a=d,d=i,i=1,p=1")
+
+		// Every section and its last binding must fit a standard terminal.
+		requireContains(t, s.screen(),
+			"Zoom & Pan", "1:1 native pixels",
+			"View & Animation", "Toggle borderless",
+			"Gallery & Jump", "Set compare anchor",
+			"Actions", "Quit / close overlay",
+		)
+
+		for _, line := range strings.Split(s.screen(), "\n") {
+			if width := len([]rune(line)); width != 80 {
+				t.Fatalf("line is %d columns wide, want 80: %q", width, line)
+			}
+		}
+
+		requireContains(t, s.press("esc"), "a=p,i=1,p=1")
+
+		if s.quit {
+			t.Fatal("esc quit the viewer instead of closing help")
+		}
 	})
-
-	model, _ := step(m, tea.WindowSizeMsg{Width: 80, Height: 30})
-	model, raw := step(model, tea.KeyPressMsg{Code: '?', Text: "?"})
-	if !strings.Contains(raw, "a=d,d=i,i=1,p=1") {
-		t.Fatalf("expected placement delete when opening help, got %q", raw)
-	}
-
-	_, raw = step(model, tea.KeyPressMsg{Code: tea.KeyEscape})
-	if !strings.Contains(raw, "a=p,i=1,p=1") {
-		t.Fatalf("expected placement restore when closing help with Esc, got %q", raw)
-	}
 }
 
 func TestGalleryLRUEvictsOldestGPUImage(t *testing.T) {
-	paths := []string{"0.png", "1.png", "2.png", "3.png", "4.png", "5.png", "6.png"}
-	dims := make(map[string][2]int, len(paths))
-	for _, p := range paths {
-		dims[p] = [2]int{200, 200}
+	synctest.Test(t, func(t *testing.T) {
+		s := newBubbleSession(t, galleryOptions(8))
+		s.resize(80, 30)
+
+		for i := range 5 {
+			requireMissing(t, s.press("]"), "a=d,d=I")
+
+			if want := fmt.Sprintf("%d/8", i+2); !strings.Contains(s.footer(), want) {
+				t.Fatalf("footer = %q, want %q", s.footer(), want)
+			}
+		}
+
+		requireContains(t, s.press("]"), "a=d,d=I,i=1,")
+	})
+}
+
+func TestCompareAnchorUploadIsNeverEvicted(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s := newBubbleSession(t, galleryOptions(12))
+		s.resize(80, 30)
+		s.press("m")
+
+		for range 10 {
+			requireMissing(t, s.press("]"), "a=d,d=I,i=1,")
+		}
+
+		raw := s.press("space")
+		requireContains(t, raw, "a=p,i=1,")
+		requireMissing(t, raw, "a=t")
+	})
+}
+
+func TestLoadingIsAsyncAndPrefetchesNeighbors(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		opts := galleryOptions(5)
+		load := opts.Loader
+		loads := make(chan string, 64)
+		opts.Loader = func(path string) (*media.Image, error) {
+			loads <- filepath.Base(path)
+
+			time.Sleep(time.Second)
+
+			return load(path)
+		}
+		s := newBubbleSession(t, opts)
+
+		drain := func() []string {
+			var got []string
+			for len(loads) > 0 {
+				got = append(got, <-loads)
+			}
+
+			slices.Sort(got)
+
+			return got
+		}
+
+		requireMissing(t, s.resize(80, 30), "a=t", "a=p")
+		requireContains(t, s.screen(), "loading…")
+
+		if got := drain(); !slices.Equal(got, []string{"img01.png"}) {
+			t.Fatalf("initial loads = %v", got)
+		}
+
+		requireContains(t, s.advance(time.Second+paintWait), "a=t,f=100,i=1", "a=p,i=1")
+		requireMissing(t, s.screen(), "loading…")
+
+		if got := drain(); !slices.Equal(got, []string{"img02.png", "img05.png"}) {
+			t.Fatalf("prefetched = %v, want both neighbors", got)
+		}
+
+		// Navigating to an image that is being prefetched waits for that load
+		// and takes the previous image off the canvas.
+		requireContains(t, s.press("]"), "a=d,d=i,i=1,p=1")
+
+		if got := drain(); len(got) != 0 {
+			t.Fatalf("started duplicate loads %v", got)
+		}
+
+		requireContains(t, s.advance(time.Second+paintWait), "a=p,i=2")
+	})
+}
+
+func TestHeldNavigationKeyBoundsConcurrentLoads(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		opts := galleryOptions(40)
+		load := opts.Loader
+		slots := make(chan struct{}, 4)
+		opts.Loader = func(path string) (*media.Image, error) {
+			select {
+			case slots <- struct{}{}:
+			default:
+				t.Errorf("more than %d concurrent loads", cap(slots))
+			}
+
+			time.Sleep(time.Second)
+			<-slots
+
+			return load(path)
+		}
+		s := newBubbleSession(t, opts)
+		s.resize(80, 30)
+
+		for range 30 {
+			s.press("]")
+		}
+
+		raw := s.advance(3 * time.Second)
+		if uploads := strings.Count(raw, "a=t,"); uploads != 1 {
+			t.Fatalf("displayed %d images, want only the final one", uploads)
+		}
+
+		requireContains(t, s.footer(), "img31.png", "31/40", "200×200")
+	})
+}
+
+func TestLoadErrorIsShownAndRecoverable(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		opts := galleryOptions(2)
+		load, broken := opts.Loader, true
+		opts.Loader = func(path string) (*media.Image, error) {
+			if broken && path == opts.Paths[1] {
+				return nil, errLoad
+			}
+
+			return load(path)
+		}
+		s := newBubbleSession(t, opts)
+		s.resize(80, 30)
+		requireMissing(t, s.screen(), "broken file")
+
+		requireContains(t, s.press("]"), "a=d,d=i,i=1")
+		requireContains(t, s.screen(), "load failed: broken file")
+
+		broken = false
+
+		requireContains(t, s.press("ctrl+r"), "a=p,i=2")
+		requireMissing(t, s.screen(), "load failed")
+	})
+}
+
+func TestFitWidthAndHeight(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s := newBubbleSession(t, tui.Options{
+			Paths:  []string{"tall.png"},
+			Loader: fakeLoader(map[string][2]int{"tall.png": {1000, 4000}}),
+		})
+		s.resize(102, 43) // 100x40 cells, 1000x800 pixels
+
+		requireContains(t, s.press("w"), "x=0,y=0,w=1000,h=800,c=100,r=40")
+		requireContains(t, s.footer(), "fit-w", "100%")
+		requireContains(t, s.press("j"), "x=0,y=120,w=1000,h=800")
+
+		requireContains(t, s.press("e"), "w=1000,h=4000,c=20,r=40")
+		requireContains(t, s.footer(), "fit-h", "20%")
+
+		s.press("0")
+		requireMissing(t, s.footer(), "fit-")
+	})
+}
+
+func TestBackgroundCycleCompositesAndReuploads(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		files := map[string][]byte{"clear.png": pngData(t, 32, 32, color.Transparent)}
+		s := newBubbleSession(t, bytesOptions(files, "clear.png"))
+		s.resize(80, 30)
+
+		const lightCanvas = "48;2;242;242;242m"
+
+		requireMissing(t, s.model.View().Content, lightCanvas)
+
+		light := uploadedImage(t, s.press("t"))
+		if got := color.NRGBAModel.Convert(
+			light.At(0, 0),
+		); got != (color.NRGBA{242, 242, 242, 255}) {
+			t.Fatalf("light background pixel = %v", got)
+		}
+
+		requireContains(t, s.footer(), "bg: light")
+		requireContains(t, s.model.View().Content, lightCanvas)
+
+		checker := uploadedImage(t, s.press("t"))
+		if checker.At(0, 0) == checker.At(8, 0) || checker.At(0, 0) != checker.At(8, 8) {
+			t.Fatal("expected an 8x8 checkerboard behind transparent pixels")
+		}
+
+		requireContains(t, s.footer(), "bg: checker")
+		requireMissing(t, s.model.View().Content, lightCanvas)
+
+		raw := s.press("t")
+		requireContains(t, s.footer(), "bg: dark")
+		requireContains(t, raw, "a=p,i=1,")
+		requireMissing(t, raw, "a=t")
+	})
+}
+
+func TestRotateAndFlip(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		files := map[string][]byte{
+			"wide.png":  pngData(t, 60, 30, color.White),
+			"other.png": pngData(t, 60, 30, color.White),
+		}
+		s := newBubbleSession(t, bytesOptions(files, "wide.png", "other.png"))
+		s.resize(80, 30)
+		s.press("w")
+
+		rotated := uploadedImage(t, s.press("r"))
+		if size := rotated.Bounds().Size(); size != image.Pt(30, 60) {
+			t.Fatalf("rotated upload is %v, want 30x60", size)
+		}
+
+		requireContains(t, s.footer(), "90°", "30×60", "fit-w")
+
+		s.press("x")
+		requireContains(t, s.footer(), "90° H")
+
+		// Transforms belong to the image and survive navigation.
+		s.press("]")
+		requireMissing(t, s.footer(), "90°")
+		s.press("[")
+		requireContains(t, s.footer(), "90° H", "30×60")
+
+		s.press("x", "R")
+		requireMissing(t, s.footer(), "90°")
+		requireContains(t, s.footer(), "60×30")
+
+		s.press("X")
+		requireContains(t, s.footer(), " V ")
+	})
+}
+
+func TestAnimationPlaybackControls(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		files := map[string][]byte{"anim.gif": gifData(t, 3, 0)}
+		s := newBubbleSession(t, bytesOptions(files, "anim.gif"))
+		s.resize(80, 30)
+		requireContains(t, s.footer(), "▶ 1/3")
+
+		raw := s.advance(gifDelay)
+		requireContains(t, raw, "a=t,f=100,i=2", "a=p,i=2", "a=d,d=i,i=1,p=1")
+		requireContains(t, s.footer(), "▶ 2/3")
+
+		s.advance(2 * gifDelay)
+		requireContains(t, s.footer(), "▶ 1/3")
+
+		s.press("a")
+		requireContains(t, s.footer(), "⏸ 1/3", "paused")
+		s.advance(5 * gifDelay)
+		requireContains(t, s.footer(), "⏸ 1/3")
+
+		s.press(",")
+		requireContains(t, s.footer(), "⏸ 3/3")
+		s.press(".", ".")
+		requireContains(t, s.footer(), "⏸ 2/3")
+
+		s.press("a")
+		requireContains(t, s.footer(), "playing")
+
+		// Overlays hold the current frame and playback resumes afterwards.
+		s.press("?")
+		requireMissing(t, s.advance(5*gifDelay), "a=p")
+		s.press("esc")
+		requireContains(t, s.footer(), "▶ 2/3")
+		s.advance(gifDelay)
+		requireContains(t, s.footer(), "▶ 3/3")
+	})
+}
+
+func TestAnimationStopsAfterLoopLimit(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		files := map[string][]byte{"anim.gif": gifData(t, 2, 0)}
+		opts := bytesOptions(files, "anim.gif")
+		load := opts.Loader
+		opts.Loader = func(path string) (*media.Image, error) {
+			img, err := load(path)
+			img.LoopCount = 2
+
+			return img, err
+		}
+		s := newBubbleSession(t, opts)
+		s.resize(80, 30)
+
+		s.advance(2 * gifDelay)
+		requireContains(t, s.footer(), "▶ 1/2")
+		s.advance(10 * gifDelay)
+		requireContains(t, s.footer(), "⏸ 2/2")
+
+		s.press("a")
+		requireContains(t, s.footer(), "▶ 1/2")
+	})
+}
+
+func TestAnimationUploadsAreBoundedAndReleased(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		files := map[string][]byte{
+			"anim.gif": gifData(t, 40, 0),
+			"next.png": pngData(t, 10, 10, color.White),
+		}
+		s := newBubbleSession(t, bytesOptions(files, "anim.gif", "next.png"))
+
+		live := map[string]bool{}
+		track := func(raw string) {
+			for _, match := range uploadID.FindAllStringSubmatch(raw, -1) {
+				live[match[1]] = true
+			}
+
+			for id := range live {
+				if strings.Contains(raw, "a=d,d=I,i="+id+",") {
+					delete(live, id)
+				}
+			}
+		}
+
+		track(s.resize(80, 30))
+
+		for range 39 {
+			track(s.press("."))
+		}
+
+		if len(live) != 24 {
+			t.Fatalf("%d animation frames held by the terminal, want 24", len(live))
+		}
+
+		track(s.press("]"))
+
+		if len(live) != 1 {
+			t.Fatalf("%d uploads left after leaving the animation, want 1", len(live))
+		}
+	})
+}
+
+func TestReloadPreservesViewport(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		files := map[string][]byte{"shot.png": pngData(t, 400, 400, color.White)}
+		s := newBubbleSession(t, bytesOptions(files, "shot.png"))
+		s.resize(80, 30)
+		s.press("+", "+", "+")
+
+		crop := regexp.MustCompile(`x=\d+,y=\d+,w=\d+,h=\d+`)
+		before := crop.FindString(s.press("l"))
+
+		files["shot.png"] = pngData(t, 400, 400, color.Black)
+
+		raw := s.press("ctrl+r")
+		requireContains(t, raw, "a=d,d=I,i=1", "a=t,f=100,i=2", before)
+		requireContains(t, s.footer(), "reloaded")
+
+		if got := color.GrayModel.Convert(
+			uploadedImage(t, raw).At(0, 0),
+		); got != (color.Gray{Y: 0}) {
+			t.Fatalf("reload uploaded stale pixels: %v", got)
+		}
+	})
+}
+
+func TestStdinImageCannotBeReloadedOrTrashed(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		img, err := media.LoadBytes(tui.StdinPath, pngData(t, 20, 20, color.White))
+		if err != nil {
+			t.Fatalf("load: %v", err)
+		}
+
+		s := newBubbleSession(t, tui.Options{
+			Paths:     []string{tui.StdinPath},
+			Preloaded: map[string]*media.Image{tui.StdinPath: img},
+			Loader: func(path string) (*media.Image, error) {
+				t.Errorf("loader called for %q", path)
+
+				return nil, errLoad
+			},
+			Trasher: func(path string) error {
+				t.Errorf("trasher called for %q", path)
+
+				return nil
+			},
+		})
+		requireContains(t, s.resize(80, 30), "a=t,f=100,i=1", "a=p,i=1")
+
+		s.press("ctrl+r")
+		requireContains(t, s.footer(), "cannot reload stdin")
+		s.press("d")
+		requireContains(t, s.footer(), "cannot trash stdin")
+		s.press("y")
+	})
+}
+
+// The watcher blocks in system calls, so this test runs on the real clock.
+func TestWatchReloadsChangedFile(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "live.png")
+	if err := os.WriteFile(path, pngData(t, 20, 10, color.White), 0o600); err != nil {
+		t.Fatalf("write image: %v", err)
 	}
 
-	m := tui.NewModel(tui.Options{
-		Paths:  paths,
-		CellW:  10,
-		CellH:  20,
-		Loader: fakeLoader(dims),
-	})
+	watcher, err := sys.NewWatcher(10 * time.Millisecond)
+	if err != nil {
+		t.Fatalf("create watcher: %v", err)
+	}
 
-	model, _ := step(m, tea.WindowSizeMsg{Width: 80, Height: 30})
-	var sawEvict bool
-	for range 6 {
-		var raw string
-		model, raw = step(model, tea.KeyPressMsg{Code: ']', Text: "]"})
-		if strings.Contains(raw, "a=d,d=I,i=1") {
-			sawEvict = true
+	t.Cleanup(func() { _ = watcher.Close() })
+
+	s := newSession(tui.Options{Paths: []string{path}, Watcher: watcher})
+	deadline := time.After(10 * time.Second)
+
+	waitFooter := func(wants ...string) {
+		t.Helper()
+
+		for {
+			footer := s.footer()
+			if !slices.ContainsFunc(wants, func(want string) bool {
+				return !strings.Contains(footer, want)
+			}) {
+				return
+			}
+
+			select {
+			case msg := <-s.inbox:
+				s.handle(msg)
+			case <-deadline:
+				t.Fatalf("footer = %q, want %q", footer, wants)
+			}
 		}
 	}
 
-	if !sawEvict {
-		t.Fatal("expected 7th image upload to evict oldest cached GPU image id=1")
+	s.handle(tea.WindowSizeMsg{Width: 160, Height: 30})
+	waitFooter("20×10")
+	s.handle(keyPress("W"))
+	waitFooter("WATCH")
+
+	if err := os.WriteFile(path, pngData(t, 44, 22, color.White), 0o600); err != nil {
+		t.Fatalf("rewrite image: %v", err)
 	}
+
+	waitFooter("44×22", "reloaded")
+
+	s.handle(keyPress("W"))
+	requireMissing(t, s.footer(), "WATCH")
+}
+
+func TestFirstAndLastJumps(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s := newBubbleSession(t, galleryOptions(9))
+		s.resize(80, 30)
+
+		for _, jump := range []struct{ key, want string }{
+			{"G", "9/9"}, {"g", "1/9"}, {"end", "9/9"}, {"home", "1/9"},
+		} {
+			s.press(jump.key)
+			requireContains(t, s.footer(), jump.want)
+		}
+	})
+}
+
+func TestPickerJumpsAndFilters(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		opts := tui.Options{
+			Paths: []string{
+				"/pics/alpha.png", "/pics/beta.png", "/pics/trip/Gamma.png", "/pics/shot2.png",
+			},
+			Loader: func(path string) (*media.Image, error) {
+				return fakeLoader(map[string][2]int{path: {100, 100}})(path)
+			},
+		}
+		s := newBubbleSession(t, opts)
+		s.resize(80, 24)
+		s.press("s")
+
+		requireContains(t, s.press("/"), "a=d,d=i,i=1,p=1")
+		requireContains(
+			t,
+			s.screen(),
+			"/ █",
+			"type index (1-4)",
+			"•★ [1] alpha.png",
+			"[3] trip/Gamma.png",
+		)
+
+		// A number selects that index ahead of names containing it.
+		s.press("2")
+
+		screen := s.screen()
+		requireContains(t, screen, "[2] beta.png", "[4] shot2.png")
+		requireMissing(t, screen, "[1]")
+
+		if strings.Index(screen, "beta.png") > strings.Index(screen, "shot2.png") {
+			t.Fatal("expected the index match first")
+		}
+
+		requireContains(t, s.press("enter"), "a=p,i=2")
+		requireContains(t, s.footer(), "2/4")
+
+		// Filtering ignores case and treats command keys as text.
+		s.press("/", "q", "backspace", "g", "a", "m")
+		requireMissing(t, s.screen(), "[2]")
+		s.press("enter")
+		requireContains(t, s.footer(), "3/4")
+
+		// Cursor keys move the selection, and escape leaves the image alone.
+		s.press("/", "up", "esc")
+		requireContains(t, s.footer(), "3/4")
+		s.press("/", "x", "y", "ctrl+u", "down", "down", "enter")
+		requireContains(t, s.footer(), "3/4")
+		s.press("/", "down", "enter")
+		requireContains(t, s.footer(), "4/4")
+
+		s.press("/", "z", "z")
+		requireContains(t, s.screen(), "no matches")
+		s.press("enter", "esc")
+		requireContains(t, s.footer(), "4/4")
+	})
+}
+
+func TestSelectionMarksKeepGalleryOrder(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		opts := galleryOptions(4)
+		s := newBubbleSession(t, opts)
+		s.resize(100, 30)
+
+		s.press("G", "s", "g", "*")
+		requireContains(t, s.footer(), "SEL", "★2")
+
+		if got, want := s.marked(), []string{
+			opts.Paths[0],
+			opts.Paths[3],
+		}; !slices.Equal(
+			got,
+			want,
+		) {
+			t.Fatalf("marked = %v, want %v", got, want)
+		}
+
+		s.press("s")
+		requireContains(t, s.footer(), "★1")
+		requireMissing(t, s.footer(), "SEL")
+	})
+}
+
+func TestTrashRequiresConfirmation(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		opts := galleryOptions(3)
+
+		var trashed []string
+
+		opts.Trasher = func(path string) error {
+			trashed = append(trashed, path)
+
+			return nil
+		}
+		s := newBubbleSession(t, opts)
+		s.resize(100, 30)
+		s.press("G", "s")
+
+		s.press("d")
+		requireContains(t, s.footer(), "trash img03.png? [y/N]")
+		s.press("q")
+		requireMissing(t, s.footer(), "[y/N]")
+
+		if s.quit || len(trashed) != 0 {
+			t.Fatalf("declining had side effects: quit=%v trashed=%v", s.quit, trashed)
+		}
+
+		raw := s.press("delete", "y")
+		requireContains(t, raw, "a=d,d=I,i=2,", "a=p,i=3")
+		requireContains(t, s.footer(), "trashed img03.png", "2/2")
+
+		if marked := s.marked(); len(marked) != 0 {
+			t.Fatalf("trashed image is still marked: %v", marked)
+		}
+
+		s.advance(statusWait)
+		requireContains(t, s.footer(), "img02.png")
+
+		s.press("d", "Y", "d", "y")
+
+		if !s.quit {
+			t.Fatal("expected trashing the last image to quit")
+		}
+
+		want := []string{opts.Paths[2], opts.Paths[1], opts.Paths[0]}
+		if !slices.Equal(trashed, want) {
+			t.Fatalf("trashed = %v, want %v", trashed, want)
+		}
+	})
+}
+
+func TestTrashFollowsTheConfirmedImage(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		opts := galleryOptions(4)
+		failing := false
+		opts.Trasher = func(string) error {
+			time.Sleep(time.Second)
+
+			if failing {
+				return errLoad
+			}
+
+			return nil
+		}
+		s := newBubbleSession(t, opts)
+		s.resize(100, 30)
+		s.press("m", "]", "d", "y", "]")
+		requireContains(t, s.footer(), "3/4")
+
+		// The image on screen stays put when an earlier one disappears.
+		requireMissing(t, s.advance(time.Second), "a=p")
+		requireContains(t, s.footer(), "trashed img02.png", "2/3", "CMP")
+
+		// Removing the compare anchor disarms compare mode.
+		s.press("g", "d", "y")
+		s.advance(time.Second)
+		requireContains(t, s.footer(), "1/2")
+		requireMissing(t, s.footer(), "CMP")
+
+		failing = true
+
+		s.press("d", "y")
+		s.advance(time.Second)
+		requireContains(t, s.footer(), "trash failed: broken file", "1/2")
+	})
+}
+
+func TestCopyImageUsesTransformedPixels(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		opts := bytesOptions(map[string][]byte{"a.png": pngData(t, 30, 10, color.White)}, "a.png")
+
+		var (
+			copied  []byte
+			copyErr error
+		)
+
+		opts.ClipboardCopy = func(data []byte) error {
+			copied = data
+
+			return copyErr
+		}
+		s := newBubbleSession(t, opts)
+		s.resize(100, 30)
+		s.press("r", "Y")
+		requireContains(t, s.footer(), "copied image")
+
+		cfg, err := png.DecodeConfig(bytes.NewReader(copied))
+		if err != nil || cfg.Width != 10 || cfg.Height != 30 {
+			t.Fatalf("copied %dx%d (err %v), want 10x30 png", cfg.Width, cfg.Height, err)
+		}
+
+		copyErr = errLoad
+
+		s.press("Y")
+		requireContains(t, s.footer(), "copy failed: broken file")
+	})
+}
+
+func TestInfoOverlayShowsMetadata(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		img, err := media.LoadBytes("photo.jpg", pngData(t, 400, 300, color.White))
+		if err != nil {
+			t.Fatalf("load: %v", err)
+		}
+
+		img.Format = "JPEG"
+		img.FileSize = 2_516_582
+		img.ModTime = time.Date(2024, 5, 6, 7, 8, 9, 0, time.UTC)
+		img.EXIF = media.EXIF{
+			Orientation: 6, Make: "Acme", Model: "Z1", Lens: "50mm Prime",
+			DateTime: "2024:01:02 03:04:05", Exposure: "1/250s", FNumber: "f/2.8",
+			ISO: 400, FocalLength: "50mm",
+		}
+
+		s := newBubbleSession(t, tui.Options{
+			Paths:     []string{"photo.jpg"},
+			Preloaded: map[string]*media.Image{"photo.jpg": img},
+		})
+		s.resize(80, 30)
+		s.press("r")
+
+		requireContains(t, s.press("i"), "a=d,d=i,i=2,p=1")
+		requireContains(t, s.screen(),
+			"photo.jpg", "JPEG · 400×300 (4:3 · 1.33)", "300×400", "2.4 MiB (2,516,582 B)",
+			"2024-05-06 07:08:09", img.ColorModel+" · alpha: no", "90°", "bg: dark", "kitty",
+			"Acme Z1", "50mm Prime", "2024:01:02 03:04:05", "1/250s", "f/2.8", "400",
+		)
+		requireMissing(t, s.screen(), "frames")
+
+		// Help replaces the info card without placing the image in between.
+		requireMissing(t, s.press("?"), "a=p")
+		requireMissing(t, s.screen(), "Acme Z1")
+		requireContains(t, s.press("?"), "a=p,i=2")
+
+		s.press("i")
+		requireContains(t, s.press("i"), "a=p,i=2")
+	})
+}
+
+func TestInfoOverlayOmitsMissingEXIFAndDescribesAnimation(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s := newBubbleSession(
+			t,
+			bytesOptions(map[string][]byte{"anim.gif": gifData(t, 3, 0)}, "anim.gif"),
+		)
+		s.resize(80, 30)
+		s.press("i")
+		requireContains(t, s.screen(), "3 frames · loop: infinite")
+		requireMissing(t, s.screen(), "EXIF", "Camera")
+	})
+}
+
+func TestBorderlessUsesWholeTerminal(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s := newBubbleSession(t, tui.Options{
+			Paths:   []string{"full.png"},
+			Loader:  fakeLoader(map[string][2]int{"full.png": {800, 480}}),
+			Trasher: func(string) error { return nil },
+		})
+		s.resize(80, 24)
+
+		requireContains(t, s.press("tab"), "\x1b[1;1H", "c=80,r=24")
+
+		screen := s.screen()
+		requireMissing(t, screen, "│", "full.png")
+
+		if rows := strings.Count(screen, "\n") + 1; rows != 24 {
+			t.Fatalf("borderless view has %d rows, want 24", rows)
+		}
+
+		// The image makes room for the prompt, which it would otherwise cover.
+		requireContains(t, s.press("d"), "r=23")
+
+		lines := strings.Split(s.screen(), "\n")
+		requireContains(t, lines[len(lines)-1], "trash full.png? [y/N]")
+
+		if len(lines) != 24 {
+			t.Fatalf("prompt view has %d rows, want 24", len(lines))
+		}
+
+		requireContains(t, s.press("n"), "c=80,r=24")
+		requireContains(t, s.press("tab"), "\x1b[2;")
+		requireContains(t, s.screen(), "│", "full.png")
+	})
+}
+
+func TestResizeRedetectsCellPixels(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		cellW, cellH := 10, 20
+		s := newBubbleSession(t, tui.Options{
+			Paths:        []string{"a.png"},
+			Loader:       fakeLoader(map[string][2]int{"a.png": {1000, 1000}}),
+			CellDetector: func() (int, int) { return cellW, cellH },
+		})
+		requireContains(t, s.resize(102, 43), "c=80,r=40")
+
+		cellW, cellH = 10, 10
+
+		requireContains(t, s.resize(102, 43), "c=40,r=40")
+
+		cellW, cellH = 0, 0
+
+		requireContains(t, s.resize(102, 43), "c=40,r=40")
+	})
+}
+
+func TestHalfblockModeNeverEmitsKittySequences(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		files := map[string][]byte{
+			"a.png":    pngData(t, 40, 20, color.NRGBA{R: 200, G: 10, B: 20, A: 255}),
+			"anim.gif": gifData(t, 3, 0),
+		}
+		opts := bytesOptions(files, "a.png", "anim.gif")
+		opts.Protocol = kitty.ProtocolHalfblock
+		opts.ProtocolFallback = true
+		opts.Trasher = func(string) error { return nil }
+		s := newBubbleSession(t, opts)
+
+		raw := s.resize(80, 24)
+		requireContains(t, s.footer(), "half-block mode (no kitty graphics)")
+		requireContains(t, s.model.View().Content, "▀", "38;2;200;10;20m")
+
+		for _, line := range strings.Split(s.screen(), "\n") {
+			if width := len([]rune(line)); width != 80 {
+				t.Fatalf("line is %d columns wide, want 80: %q", width, line)
+			}
+		}
+
+		raw += s.press("?")
+		requireMissing(t, s.screen(), "▀")
+
+		raw += s.press("esc", "+", "r", "t", "tab", "tab", "]")
+		first := s.model.View().Content
+		raw += s.advance(gifDelay)
+
+		if s.model.View().Content == first {
+			t.Fatal("animation did not advance")
+		}
+
+		raw += s.press("ctrl+r", "d", "y", "q")
+
+		if !s.quit {
+			t.Fatal("expected q to quit")
+		}
+
+		requireMissing(t, raw, "\x1b_G")
+	})
+}
+
+func TestHostileFileNameCannotInjectSequences(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		path := "/pics/evil\x1b]0;owned\x07\n.png"
+		s := newBubbleSession(t, tui.Options{
+			Paths:  []string{path},
+			Loader: fakeLoader(map[string][2]int{path: {100, 100}}),
+		})
+		s.resize(80, 24)
+
+		for _, key := range []string{"i", "/", "esc", "d"} {
+			s.press(key)
+			requireMissing(t, s.model.View().Content, "\x1b]0;", "\x07")
+
+			if rows := strings.Count(s.screen(), "\n") + 1; rows != 24 {
+				t.Fatalf("view has %d rows after %q, want 24", rows, key)
+			}
+		}
+	})
 }
