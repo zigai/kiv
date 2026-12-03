@@ -359,7 +359,7 @@ func TestBytesAPIMatchesFiles(t *testing.T) {
 
 	if fromBytes.Path != "stdin" || fromBytes.Format != "JPEG" ||
 		fromBytes.ColorModel != fromFile.ColorModel ||
-		!bytes.Equal(fromBytes.PNGBytes, fromFile.PNGBytes) {
+		!bytes.Equal(renderPNG(t, fromBytes), renderPNG(t, fromFile)) {
 		t.Fatalf("bytes image %s %s differs from file image", fromBytes.Path, fromBytes.Format)
 	}
 
@@ -413,7 +413,7 @@ func TestLoadPNGPassThroughAndJPEGTranscode(t *testing.T) {
 		t.Fatalf("unexpected jpeg metadata: %+v", jpgImg)
 	}
 
-	cfg, err := png.DecodeConfig(bytes.NewReader(jpgImg.PNGBytes))
+	cfg, err := png.DecodeConfig(bytes.NewReader(renderPNG(t, jpgImg)))
 	if err != nil {
 		t.Fatalf("transcoded jpeg is not valid png: %v", err)
 	}
@@ -731,35 +731,42 @@ func TestLoadDescribesPNGLikeADecoder(t *testing.T) {
 }
 
 func TestLoadJPEGKeepsDecodedPixels(t *testing.T) {
-	src := image.NewRGBA(image.Rect(0, 0, 17, 9))
-	for i := range src.Pix {
-		src.Pix[i] = uint8(i * 7)
-		if i%4 == 3 {
-			src.Pix[i] = 255
-		}
-	}
+	for name, size := range map[string]image.Point{
+		"small": image.Pt(17, 9),
+		"large": image.Pt(601, 515),
+	} {
+		t.Run(name, func(t *testing.T) {
+			src := image.NewRGBA(image.Rectangle{Max: size})
+			for i := range src.Pix {
+				src.Pix[i] = uint8(i * 7)
+				if i%4 == 3 {
+					src.Pix[i] = 255
+				}
+			}
 
-	var buf bytes.Buffer
-	if err := jpeg.Encode(&buf, src, &jpeg.Options{Quality: 90}); err != nil {
-		t.Fatalf("encode jpeg: %v", err)
-	}
+			var buf bytes.Buffer
+			if err := jpeg.Encode(&buf, src, &jpeg.Options{Quality: 90}); err != nil {
+				t.Fatalf("encode jpeg: %v", err)
+			}
 
-	want, err := jpeg.Decode(bytes.NewReader(buf.Bytes()))
-	if err != nil {
-		t.Fatalf("decode jpeg: %v", err)
-	}
+			want, err := jpeg.Decode(bytes.NewReader(buf.Bytes()))
+			if err != nil {
+				t.Fatalf("decode jpeg: %v", err)
+			}
 
-	img, err := media.LoadBytes("photo.jpg", buf.Bytes())
-	if err != nil {
-		t.Fatalf("load: %v", err)
-	}
+			img, err := media.LoadBytes("photo.jpg", buf.Bytes())
+			if err != nil {
+				t.Fatalf("load: %v", err)
+			}
 
-	rows := make([][]color.NRGBA, 9)
-	for y := range rows {
-		for x := range 17 {
-			rows[y] = append(rows[y], color.NRGBAModel.Convert(want.At(x, y)).(color.NRGBA))
-		}
-	}
+			rows := make([][]color.NRGBA, size.Y)
+			for y := range rows {
+				for x := range size.X {
+					rows[y] = append(rows[y], color.NRGBAModel.Convert(want.At(x, y)).(color.NRGBA))
+				}
+			}
 
-	requirePixels(t, decodePNG(t, img.PNGBytes), rows)
+			requirePixels(t, decodePNG(t, renderPNG(t, img)), rows)
+		})
+	}
 }

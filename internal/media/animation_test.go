@@ -122,7 +122,7 @@ func TestAnimatedGIFCompositesFrames(t *testing.T) {
 
 			requirePixels(t, img.FrameImage(3), [][]color.NRGBA{tt.want[0]})
 			requirePixels(t, img.FrameImage(-1), [][]color.NRGBA{tt.want[2]})
-			requirePixels(t, decodePNG(t, img.PNGBytes), [][]color.NRGBA{tt.want[0]})
+			requirePixels(t, decodePNG(t, renderPNG(t, img)), [][]color.NRGBA{tt.want[0]})
 		})
 	}
 }

@@ -7,6 +7,7 @@ import (
 	"image/color"
 	"image/gif"
 	"image/png"
+	"path/filepath"
 	"slices"
 	"sync"
 	"testing"
@@ -326,6 +327,63 @@ func TestRenderAnimatedFramesConcurrently(t *testing.T) {
 	}
 
 	wg.Wait()
+}
+
+func TestRenderEncodesStillOnceUnderConcurrentUse(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "photo.jpg")
+	writeJPEG(t, path, 40, 30)
+
+	img, err := media.Load(path)
+	if err != nil {
+		t.Fatalf("load jpeg: %v", err)
+	}
+
+	encoded := make([][]byte, 8)
+
+	var wg sync.WaitGroup
+	for i := range encoded {
+		wg.Go(func() {
+			bg := []media.Background{media.BgDark, media.BgLight}[i%2]
+
+			_, data, err := img.Render(0, media.Transform{}, bg)
+			if err != nil {
+				t.Errorf("render: %v", err)
+			}
+
+			if _, _, err := img.Render(0, media.Transform{Rotate: 90}, bg); err != nil {
+				t.Errorf("render rotated: %v", err)
+			}
+
+			encoded[i] = data
+		})
+	}
+
+	wg.Wait()
+
+	if size := decodePNG(t, encoded[0]).Bounds().Size(); size != image.Pt(40, 30) {
+		t.Fatalf("png size = %v, want 40x30", size)
+	}
+
+	for _, data := range encoded {
+		if &data[0] != &encoded[0][0] {
+			t.Fatal("expected every caller to share one encoding")
+		}
+	}
+}
+
+func TestRenderKeepsTransparencyOfTranscodedStill(t *testing.T) {
+	frame := gifFrame(image.Rect(0, 0, 2, 1), redPx)
+	frame.Set(0, 0, clearPx)
+
+	img, err := media.LoadBytes("still.gif", encodeGIF(t, &gif.GIF{
+		Image: []*image.Paletted{frame},
+		Delay: []int{0},
+	}))
+	if err != nil {
+		t.Fatalf("load gif: %v", err)
+	}
+
+	requirePixels(t, decodePNG(t, renderPNG(t, img)), [][]color.NRGBA{{clearPx, redPx}})
 }
 
 func TestRenderReusesPNGWhoseAlphaChannelIsOpaque(t *testing.T) {

@@ -6,12 +6,9 @@ import (
 	"errors"
 	"fmt"
 	"image"
-	"image/draw"
-	"io/fs"
 	"os"
 	"path/filepath"
 	"runtime"
-	"sync/atomic"
 
 	"golang.org/x/sys/unix"
 )
@@ -22,14 +19,11 @@ const (
 	shmProbePrefix   = "kiv-probe"
 	localProbeFormat = "\x1b_Gi=32,f=32,s=1,v=1,t=s,a=q;%s\x1b\\"
 	localProbeOK     = "\x1b_Gi=32;OK"
-	rgbaBytes        = 4
 )
 
 var (
 	ErrShmUnsupported = errors.New("shared memory uploads are not supported")
 	ErrInvalidUpload  = errors.New("invalid image upload")
-
-	shmSequence atomic.Uint64
 )
 
 // SupportsLocalTransport reports whether the environment allows the terminal to
@@ -58,7 +52,7 @@ func ProbeLocalTransport(fd int) bool {
 		return false
 	}
 
-	name, err := createShm(shmProbePrefix, make([]byte, rgbaBytes))
+	name, err := createShm(shmProbePrefix, rgbaBytes, func([]byte) {})
 	if err != nil {
 		return false
 	}
@@ -90,16 +84,18 @@ func UploadFile(id uint32, absPath string) string {
 // returned sequence must be written to the terminal exactly once. It returns
 // [ErrShmUnsupported] on systems other than Linux.
 func UploadShmRGBA(id uint32, img image.Image) (string, error) {
+	if img == nil {
+		return "", fmt.Errorf("%w: no image", ErrInvalidUpload)
+	}
+
 	size := img.Bounds().Size()
 	if id == 0 || size.X <= 0 || size.Y <= 0 {
 		return "", fmt.Errorf("%w: id %d, size %dx%d", ErrInvalidUpload, id, size.X, size.Y)
 	}
 
-	if runtime.GOOS != "linux" {
-		return "", ErrShmUnsupported
-	}
-
-	name, err := createShm(shmImagePrefix, straightRGBA(img))
+	name, err := createShm(shmImagePrefix, size.X*size.Y*rgbaBytes, func(dst []byte) {
+		writeStraightRGBA(dst, img)
+	})
 	if err != nil {
 		return "", err
 	}
@@ -108,77 +104,6 @@ func UploadShmRGBA(id uint32, img image.Image) (string, error) {
 		"\x1b_Ga=t,f=32,s=%d,v=%d,t=s,i=%d,q=2;%s\x1b\\",
 		size.X, size.Y, id, base64.StdEncoding.EncodeToString([]byte(name)),
 	), nil
-}
-
-func straightRGBA(img image.Image) []byte {
-	size := img.Bounds().Size()
-
-	if src, ok := img.(*image.NRGBA); ok {
-		return tightPixels(src.Pix, src.Stride, size)
-	}
-
-	// Premultiplied and straight alpha are identical for opaque pixels, and
-	// image/draw only has fast paths for *image.RGBA destinations.
-	if src, ok := img.(interface{ Opaque() bool }); ok && src.Opaque() {
-		if rgba, isRGBA := img.(*image.RGBA); isRGBA {
-			return tightPixels(rgba.Pix, rgba.Stride, size)
-		}
-
-		dst := image.NewRGBA(image.Rectangle{Min: image.Point{}, Max: size})
-		draw.Draw(dst, dst.Bounds(), img, img.Bounds().Min, draw.Src)
-
-		return dst.Pix
-	}
-
-	dst := image.NewNRGBA(image.Rectangle{Min: image.Point{}, Max: size})
-	draw.Draw(dst, dst.Bounds(), img, img.Bounds().Min, draw.Src)
-
-	return dst.Pix
-}
-
-func tightPixels(pix []byte, stride int, size image.Point) []byte {
-	rowBytes := size.X * rgbaBytes
-	if stride == rowBytes {
-		return pix[:rowBytes*size.Y]
-	}
-
-	tight := make([]byte, 0, rowBytes*size.Y)
-	for y := range size.Y {
-		tight = append(tight, pix[y*stride:y*stride+rowBytes]...)
-	}
-
-	return tight
-}
-
-func createShm(prefix string, data []byte) (string, error) {
-	if runtime.GOOS != "linux" {
-		return "", ErrShmUnsupported
-	}
-
-	for {
-		name := fmt.Sprintf("/%s-%d-%d", prefix, os.Getpid(), shmSequence.Add(1))
-
-		file, err := os.OpenFile(shmPath(name), os.O_RDWR|os.O_CREATE|os.O_EXCL, 0o600)
-		// PIDs repeat over time and across containers that share /dev/shm.
-		if errors.Is(err, fs.ErrExist) {
-			continue
-		}
-
-		if err != nil {
-			return "", fmt.Errorf("create shared memory: %w", err)
-		}
-
-		_, writeErr := file.Write(data)
-
-		err = errors.Join(writeErr, file.Close())
-		if err != nil {
-			_ = os.Remove(shmPath(name))
-
-			return "", fmt.Errorf("write shared memory: %w", err)
-		}
-
-		return name, nil
-	}
 }
 
 func shmPath(name string) string {

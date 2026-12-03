@@ -225,31 +225,11 @@ func CompositeBackground(src image.Image, bg Background) image.Image {
 }
 
 // Render returns the pixels and PNG encoding of a frame. An untransformed
-// static image on the dark background keeps its original PNG bytes, including
-// any transparency, and returns SourceImage, which is nil for pixels decoded on
-// demand.
+// static image on the dark background keeps its original PNG bytes, or encodes
+// them on first use, including any transparency, and returns SourceImage, which
+// is nil for pixels decoded on demand.
 func (img *Image) Render(frameIdx int, tr Transform, bg Background) (image.Image, []byte, error) {
-	onDark := bg == BgDark || !img.HasAlpha
-	reusable := !img.IsAnimated() && len(img.PNGBytes) > 0
-
-	if reusable && tr.IsIdentity() && onDark {
-		return img.SourceImage, img.PNGBytes, nil
-	}
-
-	frame, err := img.decodeFrame(frameIdx)
-	if err != nil {
-		return nil, nil, fmt.Errorf("render %q: %w", img.Path, err)
-	}
-
-	rendered := img.renderFrame(frame, tr, bg)
-	if reusable && rendered == frame {
-		// An alpha channel can turn out to be fully opaque.
-		return rendered, img.PNGBytes, nil
-	}
-
-	cacheable := img.IsAnimated() && tr.IsIdentity() && onDark
-
-	pngBytes, err := img.encodeFrame(frameIdx, rendered, cacheable)
+	rendered, pngBytes, err := img.render(frameIdx, tr, bg)
 	if err != nil {
 		return nil, nil, fmt.Errorf("render %q: %w", img.Path, err)
 	}
@@ -260,6 +240,58 @@ func (img *Image) Render(frameIdx int, tr Transform, bg Background) (image.Image
 // RenderImage is [Image.Render] without the PNG encoding.
 func (img *Image) RenderImage(frameIdx int, tr Transform, bg Background) image.Image {
 	return img.renderFrame(img.FrameImage(frameIdx), tr, bg)
+}
+
+func (img *Image) render(frameIdx int, tr Transform, bg Background) (image.Image, []byte, error) {
+	untouched := tr.IsIdentity() && (bg == BgDark || !img.HasAlpha)
+
+	if untouched && !img.IsAnimated() {
+		pngBytes, err := img.stillPNG()
+
+		return img.SourceImage, pngBytes, err
+	}
+
+	frame, err := img.decodeFrame(frameIdx)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	rendered := img.renderFrame(frame, tr, bg)
+
+	if !img.IsAnimated() && rendered == frame {
+		// An alpha channel can turn out to be fully opaque.
+		pngBytes, err := img.stillPNG()
+
+		return rendered, pngBytes, err
+	}
+
+	pngBytes, err := img.encodeFrame(frameIdx, rendered, untouched)
+
+	return rendered, pngBytes, err
+}
+
+func (img *Image) stillPNG() ([]byte, error) {
+	// Holding the lock while encoding keeps concurrent callers from repeating it.
+	img.framePNGMu.Lock()
+	defer img.framePNGMu.Unlock()
+
+	if len(img.PNGBytes) > 0 {
+		return img.PNGBytes, nil
+	}
+
+	still, err := img.decodeFrame(0)
+	if err != nil {
+		return nil, err
+	}
+
+	pngBytes, err := encodePNG(still, png.BestSpeed)
+	if err != nil {
+		return nil, err
+	}
+
+	img.PNGBytes = pngBytes
+
+	return pngBytes, nil
 }
 
 func (img *Image) renderFrame(frame image.Image, tr Transform, bg Background) image.Image {
@@ -367,7 +399,7 @@ func toNRGBA(src image.Image) *image.NRGBA {
 	// has fast paths only for RGBA destinations.
 	if isOpaque(src) {
 		out := image.NewRGBA(rect)
-		draw.Draw(out, rect, src, bounds.Min, draw.Src)
+		drawOpaque(out, src)
 
 		return &image.NRGBA{Pix: out.Pix, Stride: out.Stride, Rect: rect}
 	}
@@ -376,6 +408,23 @@ func toNRGBA(src image.Image) *image.NRGBA {
 	draw.Draw(out, rect, src, bounds.Min, draw.Src)
 
 	return out
+}
+
+func drawOpaque(dst *image.RGBA, src image.Image) {
+	origin := src.Bounds().Min
+
+	if _, ok := src.(*image.YCbCr); !ok {
+		draw.Draw(dst, dst.Rect, src, origin, draw.Src)
+
+		return
+	}
+
+	width, height := dst.Rect.Dx(), dst.Rect.Dy()
+
+	eachBand(height, width*height, func(from int, to int) {
+		band := image.Rect(0, from, width, to)
+		draw.Draw(dst, band, src, origin.Add(band.Min), draw.Src)
+	})
 }
 
 func isOpaque(img image.Image) bool {

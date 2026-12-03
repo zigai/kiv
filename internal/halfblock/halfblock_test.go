@@ -312,6 +312,29 @@ func referenceColor(
 	}
 }
 
+var subsampleRatios = []image.YCbCrSubsampleRatio{
+	image.YCbCrSubsampleRatio444,
+	image.YCbCrSubsampleRatio422,
+	image.YCbCrSubsampleRatio420,
+	image.YCbCrSubsampleRatio440,
+	image.YCbCrSubsampleRatio411,
+	image.YCbCrSubsampleRatio410,
+}
+
+func noiseYCbCr(
+	random *rand.ChaCha8,
+	bounds image.Rectangle,
+	ratio image.YCbCrSubsampleRatio,
+) *image.YCbCr {
+	img := image.NewYCbCr(bounds, ratio)
+
+	for _, plane := range [][]uint8{img.Y, img.Cb, img.Cr} {
+		_, _ = random.Read(plane)
+	}
+
+	return img
+}
+
 func noiseImages() map[string]image.Image {
 	random := rand.New(rand.NewPCG(1, 2))
 	bounds := image.Rect(-3, 5, 37, 45)
@@ -334,11 +357,6 @@ func noiseImages() map[string]image.Image {
 	premultiplied := image.NewRGBA(bounds)
 	draw.Draw(premultiplied, bounds, translucent, bounds.Min, draw.Src)
 
-	ycbcr := image.NewYCbCr(bounds, image.YCbCrSubsampleRatio420)
-	noise(ycbcr.Y)
-	noise(ycbcr.Cb)
-	noise(ycbcr.Cr)
-
 	paletted := image.NewPaletted(bounds, palette.WebSafe)
 	for i := range paletted.Pix {
 		paletted.Pix[i] = uint8(random.IntN(len(palette.WebSafe)))
@@ -346,12 +364,57 @@ func noiseImages() map[string]image.Image {
 
 	inner := bounds.Inset(2)
 
-	return map[string]image.Image{
+	images := map[string]image.Image{
 		"RGBA":              premultiplied.SubImage(inner),
 		"opaque NRGBA":      opaque.SubImage(inner),
 		"translucent NRGBA": translucent.SubImage(inner),
-		"YCbCr":             ycbcr.SubImage(inner),
 		"Paletted":          paletted.SubImage(inner),
+	}
+
+	planes := rand.NewChaCha8([32]byte{})
+	for _, ratio := range subsampleRatios {
+		images[ratio.String()] = noiseYCbCr(planes, bounds, ratio).SubImage(inner)
+	}
+
+	return images
+}
+
+func TestRenderYCbCrMatchesConvertedRGBA(t *testing.T) {
+	random := rand.NewChaCha8([32]byte{})
+	tests := []struct {
+		name   string
+		bounds image.Rectangle
+		crop   image.Rectangle
+		cols   int
+		rows   int
+	}{
+		{"odd size shrunk", image.Rect(0, 0, 131, 77), image.Rect(0, 0, 131, 77), 17, 5},
+		{"odd size unscaled", image.Rect(0, 0, 37, 22), image.Rect(0, 0, 37, 22), 37, 11},
+		{"even origin", image.Rect(4, 2, 140, 90), image.Rect(8, 6, 121, 83), 19, 7},
+		{"odd origin", image.Rect(3, 5, 140, 90), image.Rect(7, 9, 128, 84), 19, 7},
+		{"across zero", image.Rect(-71, -43, 64, 40), image.Rect(-66, -39, 59, 34), 13, 5},
+		{"enlarged", image.Rect(0, 0, 16, 16), image.Rect(0, 0, 16, 16), 80, 40},
+		{"enlarged odd crop", image.Rect(-9, -7, 22, 20), image.Rect(-5, -3, 12, 10), 80, 40},
+		{"4K strip", image.Rect(0, 0, 3840, 216), image.Rect(0, 0, 3840, 216), 120, 4},
+	}
+
+	for _, tt := range tests {
+		for _, ratio := range subsampleRatios {
+			t.Run(tt.name+"/"+ratio.String(), func(t *testing.T) {
+				src := noiseYCbCr(random, tt.bounds, ratio).SubImage(tt.crop)
+				converted := image.NewRGBA(tt.crop)
+				draw.Draw(converted, tt.crop, src, tt.crop.Min, draw.Src)
+
+				p := viewport.Placement{
+					DstCols: tt.cols,
+					DstRows: tt.rows,
+					SrcW:    tt.crop.Dx(),
+					SrcH:    tt.crop.Dy(),
+				}
+				want := halfblock.Render(converted, p, tt.cols, tt.rows, black)
+				assertLines(t, halfblock.Render(src, p, tt.cols, tt.rows, black), want)
+			})
+		}
 	}
 }
 

@@ -269,6 +269,11 @@ func TestUploadShmRGBARejectsInvalidUploads(t *testing.T) {
 		!errors.Is(err, kitty.ErrInvalidUpload) {
 		t.Errorf("empty image: got %q, %v", seq, err)
 	}
+
+	if seq, err := kitty.UploadShmRGBA(1, nil); seq != "" ||
+		!errors.Is(err, kitty.ErrInvalidUpload) {
+		t.Errorf("nil image: got %q, %v", seq, err)
+	}
 }
 
 func clearRemoteEnv(t *testing.T) {

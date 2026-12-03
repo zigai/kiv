@@ -241,6 +241,17 @@ func decodePNG(t *testing.T, data []byte) image.Image {
 	return img
 }
 
+func renderPNG(t *testing.T, img *media.Image) []byte {
+	t.Helper()
+
+	_, data, err := img.Render(0, media.Transform{}, media.BgDark)
+	if err != nil {
+		t.Fatalf("render: %v", err)
+	}
+
+	return data
+}
+
 func requireOriented(t *testing.T, path string, w, h int, marker image.Point) *media.Image {
 	t.Helper()
 
@@ -263,7 +274,7 @@ func requireOriented(t *testing.T, path string, w, h int, marker image.Point) *m
 	}
 
 	requireMarker(t, img.SourceImage, w, h, marker)
-	requireMarker(t, decodePNG(t, img.PNGBytes), w, h, marker)
+	requireMarker(t, decodePNG(t, renderPNG(t, img)), w, h, marker)
 
 	gotW, gotH, thumb, err := media.Thumbnail(path, 64)
 	if err != nil {

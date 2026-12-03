@@ -12,8 +12,6 @@ import (
 	"slices"
 	"sync"
 	"time"
-
-	"golang.org/x/image/draw"
 )
 
 var (
@@ -34,7 +32,7 @@ type Image struct {
 	ColorModel  string    // pixel format of the source, such as "YCbCr"
 	HasAlpha    bool      // some pixels may not be fully opaque; PNG alpha channels are not scanned
 	EXIF        EXIF
-	PNGBytes    []byte      // untransformed PNG; frame 0 for animations
+	PNGBytes    []byte      // untransformed still PNG; Render fills it on first use, so read it there
 	SourceImage image.Image // nil when pixels are decoded on demand; use FrameImage
 	Frames      []Frame     // set only for animated images
 	LoopCount   int         // total number of plays; 0 = infinite
@@ -78,9 +76,9 @@ func DimensionsBytes(data []byte) (int, int, error) {
 	return w, h, nil
 }
 
-// Load reads and decodes an image file, producing PNG bytes suitable for Kitty
-// f=100 transmission. PNG files that need no EXIF rotation are passed through
-// without re-encoding, and their pixels are decoded on first use.
+// Load reads and decodes an image file. [Image.Render] produces PNG bytes
+// suitable for Kitty f=100 transmission. PNG files that need no EXIF rotation
+// keep their original bytes, and their pixels are decoded on first use.
 func Load(path string) (*Image, error) {
 	src, err := openSource(path)
 	if err != nil {
@@ -169,14 +167,6 @@ func (s source) load(displayPath string) (*Image, error) {
 		return nil, fmt.Errorf("decode image %q: %w", displayPath, err)
 	}
 
-	pngBytes := pic.png
-	if pngBytes == nil {
-		pngBytes, err = encodePNG(pic.still, png.BestSpeed)
-		if err != nil {
-			return nil, fmt.Errorf("encode %q: %w", displayPath, err)
-		}
-	}
-
 	hasAlpha := !isOpaque(pic.still) || slices.ContainsFunc(pic.frames, func(f Frame) bool {
 		return !isOpaque(f.Image)
 	})
@@ -192,7 +182,7 @@ func (s source) load(displayPath string) (*Image, error) {
 		ColorModel:  pic.colorModel,
 		HasAlpha:    hasAlpha,
 		EXIF:        pic.exif,
-		PNGBytes:    pngBytes,
+		PNGBytes:    pic.png,
 		SourceImage: pic.still,
 		Frames:      pic.frames,
 		LoopCount:   pic.loopCount,
@@ -254,9 +244,7 @@ func (s source) thumbnail(maxDim int) (int, int, []byte, error) {
 		scale := float64(maxDim) / float64(longest)
 		dstW := max(1, int(math.Round(float64(origW)*scale)))
 		dstH := max(1, int(math.Round(float64(origH)*scale)))
-		dst := image.NewNRGBA(image.Rect(0, 0, dstW, dstH))
-		draw.BiLinear.Scale(dst, dst.Bounds(), out, bounds, draw.Over, nil)
-		out = dst
+		out = downscaleThumbnail(out, dstW, dstH)
 	}
 
 	pngBytes, err := encodePNG(out, png.DefaultCompression)

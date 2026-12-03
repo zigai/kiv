@@ -27,13 +27,43 @@ const (
 	widen8To16     = 0x101
 	narrowShift    = 8
 	invalidRowSlot = -1
+	chromaPair     = 2
+	chromaQuad     = 4
 )
+
+const (
+	lumaScale   = 0x10101
+	chromaBias  = 128
+	redFromCr   = 91881
+	greenFromCb = 22554
+	greenFromCr = 46802
+	blueFromCb  = 116130
+	fixedShift  = 16
+	clampBias   = 256
+	clampSize   = 1024
+	redBias     = clampBias<<fixedShift - chromaBias*redFromCr
+	greenBias   = clampBias<<fixedShift + chromaBias*(greenFromCb+greenFromCr)
+	blueBias    = clampBias<<fixedShift - chromaBias*blueFromCb
+)
+
+var clampTable = makeClampTable()
 
 type rgb struct{ r, g, b uint8 }
 
 type pixel [channels]float64
 
 type channelSums struct{ r, g, b, a uint64 }
+
+type chroma struct{ r, g, b uint32 }
+
+type ycbcrRow struct {
+	luma       []uint8
+	cb         []uint8
+	cr         []uint8
+	left       int
+	leftChroma int
+	subsample  int
+}
 
 type kernel struct {
 	start int
@@ -51,6 +81,7 @@ type sampler struct {
 	stride    int
 	straight  bool
 	strip     *image.RGBA
+	ycbcr     *image.YCbCr
 	sums      []pixel
 	rows      [cachedRows][]pixel
 	rowSource [cachedRows]int
@@ -195,6 +226,7 @@ func newSampler(img image.Image, crop image.Rectangle, columns []kernel) *sample
 		stride:    0,
 		straight:  false,
 		strip:     nil,
+		ycbcr:     nil,
 		sums:      make([]pixel, len(columns)),
 		rows:      [cachedRows][]pixel{},
 		rowSource: [cachedRows]int{},
@@ -208,6 +240,8 @@ func newSampler(img image.Image, crop image.Rectangle, columns []kernel) *sample
 		s.pix = src.Pix[src.PixOffset(crop.Min.X, crop.Min.Y):]
 		s.stride = src.Stride
 		s.straight = true
+	case *image.YCbCr:
+		s.ycbcr = src
 	default:
 		s.strip = image.NewRGBA(image.Rect(0, 0, crop.Dx(), 1))
 	}
@@ -256,6 +290,18 @@ func (s *sampler) sourceRow(y int) []pixel {
 		return row
 	}
 
+	if s.ycbcr != nil {
+		s.sampleYCbCr(row, y)
+	} else {
+		s.samplePixels(row, y)
+	}
+
+	s.rowSource[slot] = y
+
+	return row
+}
+
+func (s *sampler) samplePixels(row []pixel, y int) {
 	pix := s.sourcePixels(y)
 
 	for col := range s.columns {
@@ -275,10 +321,23 @@ func (s *sampler) sourceRow(y int) []pixel {
 			)
 		}
 	}
+}
 
-	s.rowSource[slot] = y
+func (s *sampler) sampleYCbCr(row []pixel, y int) {
+	src := newYCbCrRow(s.ycbcr, s.crop, s.crop.Min.Y+y)
 
-	return row
+	for col := range s.columns {
+		k := &s.columns[col]
+		tail := k.end - 1
+		innerStart := k.start + 1
+		k.blend(
+			&row[col],
+			src.sum(k.start, innerStart),
+			src.sum(innerStart, max(tail, innerStart)),
+			src.sum(tail, k.end),
+		)
+		row[col][alphaChannel] = maxChannel
+	}
 }
 
 func (s *sampler) sourcePixels(y int) []uint8 {
@@ -299,6 +358,130 @@ func (k *kernel) blend(out *pixel, first channelSums, inner channelSums, last ch
 	out[1] = float64(first.g)*k.first + float64(inner.g)*k.inner + float64(last.g)*k.last
 	out[2] = float64(first.b)*k.first + float64(inner.b)*k.inner + float64(last.b)*k.last
 	out[3] = float64(first.a)*k.first + float64(inner.a)*k.inner + float64(last.a)*k.last
+}
+
+func newYCbCrRow(img *image.YCbCr, crop image.Rectangle, y int) ycbcrRow {
+	lumaOffset := img.YOffset(crop.Min.X, y)
+	chromaOffset := img.COffset(crop.Min.X, y)
+	row := ycbcrRow{
+		luma:       img.Y[lumaOffset : lumaOffset+crop.Dx()],
+		cb:         img.Cb[chromaOffset:],
+		cr:         img.Cr[chromaOffset:],
+		left:       crop.Min.X,
+		leftChroma: 0,
+		subsample:  1,
+	}
+
+	switch img.SubsampleRatio {
+	case image.YCbCrSubsampleRatio422, image.YCbCrSubsampleRatio420:
+		row.subsample = chromaPair
+	case image.YCbCrSubsampleRatio411, image.YCbCrSubsampleRatio410:
+		row.subsample = chromaQuad
+	case image.YCbCrSubsampleRatio444, image.YCbCrSubsampleRatio440:
+	}
+
+	row.leftChroma = crop.Min.X / row.subsample
+
+	return row
+}
+
+func (r *ycbcrRow) sum(from int, to int) channelSums {
+	if r.subsample != chromaPair || to-from < chromaPair {
+		return r.sumSingles(from, to)
+	}
+
+	// image.YCbCr truncates toward zero, so chroma pairs only start at even
+	// coordinates from zero onward.
+	pairs := from + max(-(r.left+from), (r.left+from)%chromaPair)
+	if pairs >= to {
+		return r.sumSingles(from, to)
+	}
+
+	tail := to - (to-pairs)%chromaPair
+	total := r.sumPairs(pairs, tail)
+
+	if pairs > from {
+		total = total.plus(r.sumSingles(from, pairs))
+	}
+
+	if tail < to {
+		total = total.plus(r.sumSingles(tail, to))
+	}
+
+	return total
+}
+
+func (r *ycbcrRow) sumPairs(from int, to int) channelSums {
+	var red, green, blue uint64
+
+	luma := r.luma[from:to]
+	offset := r.chromaIndex(from)
+	cb := r.cb[offset:]
+	cr := r.cr[offset:][:len(cb)]
+
+	for i := 0; i < len(cb) && len(luma) >= chromaPair; i++ {
+		c := chromaOf(cb[i], cr[i])
+		y0, y1 := uint32(luma[0])*lumaScale, uint32(luma[1])*lumaScale
+		luma = luma[chromaPair:]
+		red += clampFixed(y0+c.r) + clampFixed(y1+c.r)
+		green += clampFixed(y0+c.g) + clampFixed(y1+c.g)
+		blue += clampFixed(y0+c.b) + clampFixed(y1+c.b)
+	}
+
+	return channelSums{r: red, g: green, b: blue, a: 0}
+}
+
+func (r *ycbcrRow) sumSingles(from int, to int) channelSums {
+	var red, green, blue uint64
+
+	for x := from; x < to; x++ {
+		i := r.chromaIndex(x)
+		c := chromaOf(r.cb[i], r.cr[i])
+		y := uint32(r.luma[x]) * lumaScale
+		red += clampFixed(y + c.r)
+		green += clampFixed(y + c.g)
+		blue += clampFixed(y + c.b)
+	}
+
+	return channelSums{r: red, g: green, b: blue, a: 0}
+}
+
+func (r *ycbcrRow) chromaIndex(x int) int {
+	switch r.subsample {
+	case chromaPair:
+		return (r.left+x)/chromaPair - r.leftChroma
+	case chromaQuad:
+		return (r.left+x)/chromaQuad - r.leftChroma
+	default:
+		return x
+	}
+}
+
+func chromaOf(cb uint8, cr uint8) chroma {
+	return chroma{
+		r: redBias + redFromCr*uint32(cr),
+		g: greenBias - greenFromCb*uint32(cb) - greenFromCr*uint32(cr),
+		b: blueBias + blueFromCb*uint32(cb),
+	}
+}
+
+func clampFixed(v uint32) uint64 {
+	// Comparing against the bounds mispredicts on saturated and noisy images.
+	return uint64(clampTable[v>>fixedShift%clampSize])
+}
+
+func makeClampTable() [clampSize]uint8 {
+	var table [clampSize]uint8
+
+	for i := range table {
+		table[i] = uint8(min(max(i-clampBias, 0), maxChannel))
+	}
+
+	return table
+}
+
+func (c channelSums) plus(other channelSums) channelSums {
+	return channelSums{r: c.r + other.r, g: c.g + other.g, b: c.b + other.b, a: c.a + other.a}
 }
 
 func sumPremultiplied(pix []uint8) channelSums {
