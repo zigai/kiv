@@ -1,11 +1,13 @@
 package sys
 
 import (
+	"context"
 	"errors"
 	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
@@ -21,6 +23,16 @@ func writeFile(t *testing.T, path string, content string) {
 
 	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
 		t.Fatalf("write file: %v", err)
+	}
+}
+
+func writeScript(t *testing.T, path string, command string) {
+	t.Helper()
+
+	writeFile(t, path, "#!/bin/sh\n"+command+"\n")
+
+	if err := os.Chmod(path, 0o700); err != nil {
+		t.Fatalf("chmod: %v", err)
 	}
 }
 
@@ -154,7 +166,7 @@ func TestTrashMissingFileLeavesNoTrashInfo(t *testing.T) {
 
 	assertEntries(t, filepath.Join(root, "info"))
 
-	if err := TrashFile(missing); !errors.Is(err, fs.ErrNotExist) {
+	if err := TrashFile(t.Context(), missing); !errors.Is(err, fs.ErrNotExist) {
 		t.Errorf("TrashFile error = %v, want not exist", err)
 	}
 }
@@ -271,18 +283,13 @@ func TestTrashFreeDesktopSelectsTool(t *testing.T) {
 			writeFile(t, source, "image")
 
 			for _, tool := range test.installed {
-				path := filepath.Join(bin, tool)
-				writeFile(t, path, "#!/bin/sh\necho \"${0##*/} $*\" >> '"+log+"'\n")
-
-				if err := os.Chmod(path, 0o700); err != nil {
-					t.Fatalf("chmod: %v", err)
-				}
+				writeScript(t, filepath.Join(bin, tool), "echo \"${0##*/} $*\" >> '"+log+"'")
 			}
 
 			t.Setenv("PATH", bin)
 			t.Setenv("XDG_DATA_HOME", dir)
 
-			if err := trashFreeDesktop(source); err != nil {
+			if err := trashFreeDesktop(t.Context(), source); err != nil {
 				t.Fatalf("trash: %v", err)
 			}
 
@@ -308,13 +315,61 @@ func TestTrashFreeDesktopWithoutToolsUsesDataHome(t *testing.T) {
 				want = filepath.Join(dir, dataHome, "Trash", "files", "image.png")
 			}
 
-			if err := trashFreeDesktop(source); err != nil {
+			if err := trashFreeDesktop(t.Context(), source); err != nil {
 				t.Fatalf("trash: %v", err)
 			}
 
 			assertMissing(t, source)
 			assertContent(t, want, "image")
 		})
+	}
+}
+
+func TestTrashFileCancelledBeforeStartKeepsFile(t *testing.T) {
+	for _, withTool := range []bool{true, false} {
+		t.Run("tool installed "+strconv.FormatBool(withTool), func(t *testing.T) {
+			dir := t.TempDir()
+			bin := filepath.Join(dir, "bin")
+			log := filepath.Join(dir, "log")
+			source := filepath.Join(dir, "image.png")
+			writeFile(t, source, "image")
+
+			if withTool {
+				writeScript(t, filepath.Join(bin, "gio"), "echo run > '"+log+"'")
+			}
+
+			t.Setenv("PATH", bin)
+			t.Setenv("HOME", dir)
+			t.Setenv("XDG_DATA_HOME", dir)
+
+			ctx, cancel := context.WithCancel(t.Context())
+			cancel()
+
+			if err := TrashFile(ctx, source); !errors.Is(err, context.Canceled) {
+				t.Errorf("TrashFile error = %v, want context.Canceled", err)
+			}
+
+			assertContent(t, source, "image")
+			assertMissing(t, log)
+		})
+	}
+}
+
+func TestTrashFreeDesktopCancelStopsRunningTool(t *testing.T) {
+	dir := t.TempDir()
+	bin := filepath.Join(dir, "bin")
+	source := filepath.Join(dir, "image.png")
+	writeFile(t, source, "image")
+	writeScript(t, filepath.Join(bin, "gio"), "exec /bin/sleep 60")
+	t.Setenv("PATH", bin)
+	t.Setenv("XDG_DATA_HOME", dir)
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer time.AfterFunc(100*time.Millisecond, cancel).Stop()
+
+	// The tool's own timeout would report DeadlineExceeded instead.
+	if err := trashFreeDesktop(ctx, source); !errors.Is(err, context.Canceled) {
+		t.Errorf("trash error = %v, want context.Canceled", err)
 	}
 }
 

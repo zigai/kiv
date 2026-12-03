@@ -13,7 +13,7 @@ import (
 )
 
 const (
-	// SortName orders naturally by path, so frame2 precedes frame10.
+	// SortName is the default; it orders naturally by path, so frame2 precedes frame10.
 	SortName SortMode = iota
 	// SortMtime orders newest first.
 	SortMtime

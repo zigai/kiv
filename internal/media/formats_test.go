@@ -2,6 +2,7 @@ package media_test
 
 import (
 	"bytes"
+	"context"
 	"encoding/binary"
 	"errors"
 	"image"
@@ -11,6 +12,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/zigai/kiv/internal/media"
 )
@@ -174,12 +176,12 @@ func TestLoadICOBitmaps(t *testing.T) {
 				icoImage{w: 2, h: 2, bpp: tt.bpp, data: buildDIB(2, 2, tt.bpp, tt.body)},
 			)
 
-			w, h, err := media.DimensionsBytes(data)
+			w, h, err := media.DimensionsBytes(t.Context(), data)
 			if err != nil || w != 2 || h != 2 {
 				t.Fatalf("dimensions = %dx%d, %v, want 2x2", w, h, err)
 			}
 
-			img, err := media.LoadBytes("icon", data)
+			img, err := media.LoadBytes(t.Context(), "icon", data)
 			if err != nil {
 				t.Fatalf("load ico: %v", err)
 			}
@@ -206,7 +208,7 @@ func TestLoadICORejectsMalformedData(t *testing.T) {
 
 	for name, data := range tests {
 		t.Run(name, func(t *testing.T) {
-			if _, err := media.LoadBytes("icon.ico", data); err == nil {
+			if _, err := media.LoadBytes(t.Context(), "icon.ico", data); err == nil {
 				t.Fatal("expected error")
 			}
 		})
@@ -242,12 +244,12 @@ func TestLoadSVGRasterizesAtSharpSize(t *testing.T) {
 				t.Fatalf("write svg: %v", err)
 			}
 
-			w, h, err := media.Dimensions(path)
+			w, h, err := media.Dimensions(t.Context(), path)
 			if err != nil || w != tt.w || h != tt.h {
 				t.Fatalf("dimensions = %dx%d, %v, want %dx%d", w, h, err, tt.w, tt.h)
 			}
 
-			img, err := media.Load(path)
+			img, err := media.Load(t.Context(), path)
 			if err != nil {
 				t.Fatalf("load svg: %v", err)
 			}
@@ -276,12 +278,12 @@ func TestSVGWithoutDeclaredSizeHasConsistentDimensions(t *testing.T) {
 
 	data := []byte(`<svg xmlns="http://www.w3.org/2000/svg"><rect width="20" height="10"/></svg>`)
 
-	w, h, err := media.DimensionsBytes(data)
+	w, h, err := media.DimensionsBytes(t.Context(), data)
 	if err != nil {
 		t.Fatalf("dimensions: %v", err)
 	}
 
-	img, err := media.LoadBytes("-", data)
+	img, err := media.LoadBytes(t.Context(), "-", data)
 	if err != nil {
 		t.Fatalf("load: %v", err)
 	}
@@ -296,7 +298,7 @@ func TestLoadAVIF(t *testing.T) {
 
 	data := decodeFixture(t, avifFixture)
 
-	w, h, err := media.DimensionsBytes(data)
+	w, h, err := media.DimensionsBytes(t.Context(), data)
 	if err != nil || w != 16 || h != 8 {
 		t.Fatalf("dimensions = %dx%d, %v, want 16x8", w, h, err)
 	}
@@ -312,12 +314,12 @@ func TestLoadAVIF(t *testing.T) {
 		t.Fatalf("write avif: %v", err)
 	}
 
-	w, h, err = media.Dimensions(path)
+	w, h, err = media.Dimensions(t.Context(), path)
 	if err != nil || w != 16 || h != 8 {
 		t.Fatalf("large file dimensions = %dx%d, %v, want 16x8", w, h, err)
 	}
 
-	img, err := media.LoadBytes("-", data)
+	img, err := media.LoadBytes(t.Context(), "-", data)
 	if err != nil {
 		t.Fatalf("load avif: %v", err)
 	}
@@ -332,6 +334,62 @@ func TestLoadAVIF(t *testing.T) {
 	}
 }
 
+func TestCancellationStopsRunningConverter(t *testing.T) {
+	dir := t.TempDir()
+	started := filepath.Join(dir, "started")
+	fellBack := filepath.Join(dir, "fell-back")
+
+	// The shell's child keeps the output pipe open after the shell is killed.
+	scripts := map[string]string{
+		"rsvg-convert": "#!/bin/sh\n: > '" + started + "'\nsleep 10\n:\n",
+		"magick":       "#!/bin/sh\n: > '" + fellBack + "'\n",
+	}
+	for name, script := range scripts {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(script), 0o700); err != nil {
+			t.Fatalf("write %s: %v", name, err)
+		}
+	}
+
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+
+	done := make(chan error, 1)
+
+	go func() {
+		_, err := media.LoadBytes(ctx, "icon.svg", []byte(`<svg width="4" height="4"/>`))
+		done <- err
+	}()
+
+	for {
+		if _, err := os.Stat(started); err == nil {
+			break
+		}
+
+		select {
+		case err := <-done:
+			t.Fatalf("load returned before the converter started: %v", err)
+		case <-time.After(5 * time.Millisecond):
+		}
+	}
+
+	cancel()
+
+	select {
+	case err := <-done:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("error = %v, want context.Canceled", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("load still running 5s after cancellation")
+	}
+
+	if _, err := os.Stat(fellBack); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("fallback converter ran after cancellation: %v", err)
+	}
+}
+
 func TestConvertedFormatsReportMissingTools(t *testing.T) {
 	t.Setenv("PATH", t.TempDir())
 
@@ -343,7 +401,14 @@ func TestConvertedFormatsReportMissingTools(t *testing.T) {
 
 	for name, data := range tests {
 		t.Run(name, func(t *testing.T) {
-			if _, err := media.LoadBytes(name, data); !errors.Is(err, media.ErrNoConverter) {
+			if _, err := media.LoadBytes(
+				t.Context(),
+				name,
+				data,
+			); !errors.Is(
+				err,
+				media.ErrNoConverter,
+			) {
 				t.Fatalf("error = %v, want ErrNoConverter", err)
 			}
 		})

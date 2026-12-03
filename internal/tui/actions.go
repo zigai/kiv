@@ -72,12 +72,12 @@ func (v *viewer) toggleCompare() tea.Cmd {
 
 func (v *viewer) cycleBackground() tea.Cmd {
 	switch v.bg {
-	case media.BgDark:
-		v.bg = media.BgLight
-	case media.BgLight:
-		v.bg = media.BgChecker
-	case media.BgChecker:
-		v.bg = media.BgDark
+	case media.BackgroundDark:
+		v.bg = media.BackgroundLight
+	case media.BackgroundLight:
+		v.bg = media.BackgroundChecker
+	case media.BackgroundChecker:
+		v.bg = media.BackgroundDark
 	}
 
 	return tea.Batch(v.setStatus("bg: "+v.bg.String()), v.schedulePaint(), v.showFrame())
@@ -134,7 +134,7 @@ func (v *viewer) copyPath() tea.Cmd {
 	}
 
 	return tea.Batch(
-		tea.Raw(kitty.CopyTextOSC52(path, v.passthrough)),
+		tea.Raw(kitty.CopyTextOSC52(path, v.framing)),
 		v.setStatus("copied path"),
 	)
 }
@@ -144,12 +144,13 @@ func (v *viewer) copyImage() tea.Cmd {
 		return nil
 	}
 
-	img, key, clipboardCopy := v.active, v.currentUploadKey(), v.clipboardCopy
+	ctx, clipboardCopy := v.ctx, v.clipboardCopy
+	img, key := v.active, v.currentUploadKey()
 
 	return func() tea.Msg {
 		_, pngBytes, err := img.Render(key.frame, key.transform, key.bg)
 		if err == nil {
-			err = clipboardCopy(pngBytes)
+			err = clipboardCopy(ctx, pngBytes)
 		}
 
 		return copyImageResultMsg{err: err}
@@ -157,7 +158,7 @@ func (v *viewer) copyImage() tea.Cmd {
 }
 
 func (v *viewer) openExternally() tea.Cmd {
-	path, opener := v.currentPath(), v.opener
+	ctx, path, opener := v.ctx, v.currentPath(), v.opener
 
 	switch path {
 	case "":
@@ -167,7 +168,7 @@ func (v *viewer) openExternally() tea.Cmd {
 	}
 
 	return func() tea.Msg {
-		return openResultMsg{err: opener(path)}
+		return openResultMsg{err: opener(ctx, path)}
 	}
 }
 
@@ -185,7 +186,7 @@ func (v *viewer) askTrash() tea.Cmd {
 }
 
 func (v *viewer) answerTrash(confirmed bool) tea.Cmd {
-	path, trasher := v.trashTarget, v.trasher
+	ctx, path, trasher := v.ctx, v.trashTarget, v.trasher
 	v.trashTarget = ""
 	redraw := v.relayoutPrompt()
 
@@ -194,7 +195,7 @@ func (v *viewer) answerTrash(confirmed bool) tea.Cmd {
 	}
 
 	return tea.Batch(redraw, func() tea.Msg {
-		return trashResultMsg{path: path, err: trasher(path)}
+		return trashResultMsg{path: path, err: trasher(ctx, path)}
 	})
 }
 

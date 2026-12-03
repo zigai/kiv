@@ -92,7 +92,7 @@ func (s uiStyles) center(line string, width int) string {
 // canvasColor is the margin around the image. The checkerboard stays within the
 // image so its edges remain visible.
 func canvasColor(bg media.Background) color.RGBA {
-	if bg == media.BgLight {
+	if bg == media.BackgroundLight {
 		return color.RGBA{R: lightCanvasLevel, G: lightCanvasLevel, B: lightCanvasLevel, A: opaque}
 	}
 

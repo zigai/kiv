@@ -2,6 +2,7 @@ package media
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"image"
@@ -32,26 +33,31 @@ type Image struct {
 	ColorModel  string    // pixel format of the source, such as "YCbCr"
 	HasAlpha    bool      // some pixels may not be fully opaque; PNG alpha channels are not scanned
 	EXIF        EXIF
-	PNGBytes    []byte      // untransformed still PNG; Render fills it on first use, so read it there
 	SourceImage image.Image // nil when pixels are decoded on demand; use FrameImage
-	Frames      []Frame     // set only for animated images
 	LoopCount   int         // total number of plays; 0 = infinite
 
 	decodeStill func() (image.Image, error)
-	framePNGMu  sync.Mutex
+
+	framePNGMu sync.Mutex // guards PNGBytes and Frames[i].PNGBytes
+	PNGBytes   []byte     // untransformed still PNG; Render fills it on first use, so read it there
+	Frames     []Frame    // set only for animated images
 }
 
 // Dimensions returns the pixel width and height after EXIF orientation. SVG
 // files report the size they are rasterized at.
-func Dimensions(path string) (int, int, error) {
-	w, h, err := probeDimensions(path)
+func Dimensions(ctx context.Context, path string) (int, int, error) {
+	if err := ctx.Err(); err != nil {
+		return 0, 0, fmt.Errorf("decode header %q: %w", path, err)
+	}
+
+	w, h, err := probeDimensions(ctx, path)
 	if errors.Is(err, errNeedsWholeFile) {
-		src, openErr := openSource(path)
-		if openErr != nil {
-			return 0, 0, openErr
+		src, readErr := readSource(path)
+		if readErr != nil {
+			return 0, 0, readErr
 		}
 
-		w, h, err = src.dimensions()
+		w, h, err = src.dimensions(ctx)
 	}
 
 	if err != nil {
@@ -62,13 +68,17 @@ func Dimensions(path string) (int, int, error) {
 }
 
 // DimensionsBytes is [Dimensions] for in-memory image data.
-func DimensionsBytes(data []byte) (int, int, error) {
+func DimensionsBytes(ctx context.Context, data []byte) (int, int, error) {
+	if err := ctx.Err(); err != nil {
+		return 0, 0, fmt.Errorf("decode header: %w", err)
+	}
+
 	src, err := newSource("", data)
 	if err != nil {
 		return 0, 0, err
 	}
 
-	w, h, err := src.dimensions()
+	w, h, err := src.dimensions(ctx)
 	if err != nil {
 		return 0, 0, fmt.Errorf("decode header: %w", err)
 	}
@@ -79,8 +89,12 @@ func DimensionsBytes(data []byte) (int, int, error) {
 // Load reads and decodes an image file. [Image.Render] produces PNG bytes
 // suitable for Kitty f=100 transmission. PNG files that need no EXIF rotation
 // keep their original bytes, and their pixels are decoded on first use.
-func Load(path string) (*Image, error) {
-	src, err := openSource(path)
+func Load(ctx context.Context, path string) (*Image, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, fmt.Errorf("load %q: %w", path, err)
+	}
+
+	src, err := readSource(path)
 	if err != nil {
 		return nil, err
 	}
@@ -90,7 +104,7 @@ func Load(path string) (*Image, error) {
 		return nil, fmt.Errorf("stat %q: %w", path, err)
 	}
 
-	img, err := src.load(path)
+	img, err := src.load(ctx, path)
 	if err != nil {
 		return nil, err
 	}
@@ -102,25 +116,33 @@ func Load(path string) (*Image, error) {
 
 // LoadBytes is [Load] for in-memory image data. displayPath becomes Image.Path
 // and its extension identifies formats that the content does not.
-func LoadBytes(displayPath string, data []byte) (*Image, error) {
+func LoadBytes(ctx context.Context, displayPath string, data []byte) (*Image, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, fmt.Errorf("load %q: %w", displayPath, err)
+	}
+
 	src, err := newSource(displayPath, data)
 	if err != nil {
 		return nil, err
 	}
 
-	return src.load(displayPath)
+	return src.load(ctx, displayPath)
 }
 
 // Thumbnail decodes an image of any supported format, scales it down to fit
 // within maxDim pixels on its longest side without upscaling, and encodes it
 // as a compact PNG alongside the original image dimensions.
-func Thumbnail(path string, maxDim int) (int, int, []byte, error) {
-	src, err := openSource(path)
+func Thumbnail(ctx context.Context, path string, maxDim int) (int, int, []byte, error) {
+	if err := ctx.Err(); err != nil {
+		return 0, 0, nil, fmt.Errorf("thumbnail %q: %w", path, err)
+	}
+
+	src, err := readSource(path)
 	if err != nil {
 		return 0, 0, nil, err
 	}
 
-	w, h, pngBytes, err := src.thumbnail(maxDim)
+	w, h, pngBytes, err := src.thumbnail(ctx, maxDim)
 	if err != nil {
 		return 0, 0, nil, fmt.Errorf("thumbnail %q: %w", path, err)
 	}
@@ -129,16 +151,20 @@ func Thumbnail(path string, maxDim int) (int, int, []byte, error) {
 }
 
 // ThumbnailBytes is [Thumbnail] for in-memory image data.
-func ThumbnailBytes(data []byte, maxDim int) (int, int, []byte, error) {
+func ThumbnailBytes(ctx context.Context, data []byte, maxDim int) (int, int, []byte, error) {
+	if err := ctx.Err(); err != nil {
+		return 0, 0, nil, fmt.Errorf("thumbnail: %w", err)
+	}
+
 	src, err := newSource("", data)
 	if err != nil {
 		return 0, 0, nil, err
 	}
 
-	return src.thumbnail(maxDim)
+	return src.thumbnail(ctx, maxDim)
 }
 
-func openSource(path string) (source, error) {
+func readSource(path string) (source, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return source{}, fmt.Errorf("read %q: %w", path, err)
@@ -157,12 +183,12 @@ func openSource(path string) (source, error) {
 	return src, nil
 }
 
-func (s source) load(displayPath string) (*Image, error) {
+func (s source) load(ctx context.Context, displayPath string) (*Image, error) {
 	if img, ok := s.lazyPNG(displayPath); ok {
 		return img, nil
 	}
 
-	pic, err := s.decode(MaxAnimationFrames)
+	pic, err := s.decode(ctx, MaxAnimationFrames)
 	if err != nil {
 		return nil, fmt.Errorf("decode image %q: %w", displayPath, err)
 	}
@@ -226,12 +252,12 @@ func (s source) lazyPNG(displayPath string) (*Image, bool) {
 	}, true
 }
 
-func (s source) thumbnail(maxDim int) (int, int, []byte, error) {
+func (s source) thumbnail(ctx context.Context, maxDim int) (int, int, []byte, error) {
 	if maxDim <= 0 {
 		return 0, 0, nil, fmt.Errorf("%w %d", ErrInvalidSize, maxDim)
 	}
 
-	pic, err := s.decode(1)
+	pic, err := s.decode(ctx, 1)
 	if err != nil {
 		return 0, 0, nil, fmt.Errorf("decode image: %w", err)
 	}

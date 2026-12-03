@@ -1,16 +1,23 @@
 package cli
 
 import (
+	"context"
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"io"
 	"math"
 	"os"
+	"os/signal"
 	"runtime/debug"
+	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 
 	"github.com/spf13/cobra"
+	"github.com/spf13/pflag"
+	"golang.org/x/sys/unix"
 
 	"github.com/zigai/kiv/internal/media"
 )
@@ -27,12 +34,60 @@ const (
 	fallbackCellH   = 20
 )
 
+const (
+	exitOK          = 0
+	exitFailure     = 1
+	exitUsage       = 2
+	exitInterrupted = 130
+)
+
+const (
+	completionFlag = "completion"
+	fitSizeFlag    = "fit-size"
+	indexFlag      = "index"
+	thumbFlag      = "thumb"
+
+	shellBash = "bash"
+	shellZsh  = "zsh"
+	shellFish = "fish"
+)
+
+const (
+	styleError = "\x1b[1;31m"
+	styleDim   = "\x1b[2m"
+	styleReset = "\x1b[0m"
+)
+
+const longDescription = `Interactive terminal image viewer for the Kitty graphics protocol.
+
+Opens a full-screen viewer on the terminal for the given images and directories.
+Terminals without Kitty graphics support get half-block rendering automatically.
+
+Pass - or pipe image data to view an image from standard input. With -o, the
+marked image paths are printed to standard output as plain text on exit, so they
+can be piped while the viewer stays on the terminal.`
+
 var (
 	version = "dev"
 	commit  = "none"
 	dirty   = ""
 )
 
+var (
+	errInvalidTerminalSize  = errors.New("invalid terminal size")
+	errInvalidDimensionPair = errors.New("expected WxH")
+	errIndexOutOfRange      = errors.New("image index out of range")
+	errMissingInput         = errors.New("missing required argument <image-or-dir>")
+	errTooManyInputs        = errors.New("expected a single image argument")
+	errInvalidShell         = errors.New("unsupported shell")
+	errValueTooSmall        = errors.New("value too small")
+	errUnknownHelpShorthand = errors.New("unknown shorthand flag: 'h' in -h")
+)
+
+// usageError marks an invalid invocation, as opposed to a failure while running.
+type usageError struct{ err error }
+
+//exhaustruct:optional
 type rootOptions struct {
 	showVersion bool
 	noGallery   bool
@@ -49,14 +104,28 @@ type rootOptions struct {
 	fitSize     string
 	thumbMaxPx  int
 	startIndex  int
+
+	completionShell string
+
+	settings viewerSettings // set once the flags are validated
 }
 
-func Execute() {
-	err := newRootCommand().Execute()
-	if err != nil {
-		os.Exit(1)
-	}
+// Execute runs kiv with the process arguments and returns its exit code.
+func Execute() int {
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, unix.SIGTERM)
+	defer stop()
+
+	// Work that cannot be canceled must still yield to a second signal.
+	context.AfterFunc(ctx, stop)
+
+	cmd, err := newRootCommand().ExecuteContextC(ctx)
+
+	return renderError(cmd.ErrOrStderr(), cmd, err, colorEnabled(os.Stderr))
 }
+
+func (e usageError) Error() string { return e.err.Error() }
+
+func (e usageError) Unwrap() error { return e.err }
 
 func newRootCommand() *cobra.Command {
 	return new(rootOptions).command()
@@ -64,80 +133,122 @@ func newRootCommand() *cobra.Command {
 
 func (o *rootOptions) command() *cobra.Command {
 	rootCommand := &cobra.Command{
-		Use:   "kiv [flags] <image-or-dir>...",
-		Short: "Interactive terminal image viewer for the Kitty graphics protocol",
+		Use:           "kiv [flags] <image-or-dir>...",
+		Short:         "Interactive terminal image viewer for the Kitty graphics protocol",
+		Long:          longDescription,
+		SilenceUsage:  true,
+		SilenceErrors: true,
 		CompletionOptions: cobra.CompletionOptions{
 			HiddenDefaultCmd: true,
+		},
+		PreRunE: func(cmd *cobra.Command, args []string) error {
+			if err := o.validate(cmd, args); err != nil {
+				return usageError{err: err}
+			}
+
+			return nil
 		},
 		RunE: o.run,
 	}
 
-	flags := rootCommand.Flags()
-	flags.BoolVarP(&o.showVersion, "version", "v", false, "Print version")
-	flags.BoolVarP(
-		&o.noGallery,
-		"no-gallery",
-		"G",
-		false,
-		"Do not discover sibling images in directory",
-	)
-	flags.BoolVarP(
-		&o.recursive,
-		"recursive",
-		"r",
-		false,
-		"Recursively discover images in subdirectories",
-	)
-	flags.StringVar(
-		&o.sort,
-		"sort",
-		"name",
-		"Sort discovered directory images: name, mtime, size, none",
-	)
-	flags.BoolVar(&o.reverse, "reverse", false, "Reverse discovered image sort order")
-	flags.BoolVarP(&o.compare, "compare", "c", false, "Start with before/after compare armed")
-	flags.BoolVarP(&o.native, "native", "1", false, "Start at 1:1 native pixel zoom")
-	flags.BoolVarP(
-		&o.watch,
-		"watch",
-		"w",
-		false,
-		"Watch current image for file changes and auto-reload",
-	)
-	flags.BoolVarP(
-		&o.output,
-		"output",
-		"o",
-		false,
-		"Print selected/marked image paths to stdout on exit (one per line)",
-	)
-	flags.BoolVar(&o.borderless, "borderless", false, "Start with border and footer hidden")
-	flags.StringVar(&o.protocol, "protocol", "auto", "Graphics protocol: auto, kitty, halfblock")
-	flags.StringVar(&o.background, "bg", "dark", "Transparency background: dark, light, checker")
-	flags.StringVar(
-		&o.fitSize,
-		"fit-size",
-		"",
-		"Print snug popup W H for <cols>x<rows>[:<cellW>x<cellH>] and exit",
-	)
-	flags.IntVar(
-		&o.thumbMaxPx,
-		"thumb",
-		0,
-		"Print '<origW> <origH> <base64-png>' thumbnail capped at <maxPx> and exit",
-	)
-	flags.IntVarP(&o.startIndex, "index", "i", 0, "Zero-based starting image index")
+	// Cobra would otherwise bind -h on every command.
+	rootCommand.PersistentFlags().Bool("help", false, "Show help")
+	rootCommand.SetFlagErrorFunc(func(_ *cobra.Command, err error) error {
+		if errors.Is(err, pflag.ErrHelp) {
+			return usageError{err: errUnknownHelpShorthand}
+		}
+
+		return usageError{err: err}
+	})
+
+	o.addViewerFlags(rootCommand.Flags())
+	o.addActionFlags(rootCommand.Flags())
+	rootCommand.MarkFlagsMutuallyExclusive(fitSizeFlag, thumbFlag)
+
+	defaultUsage := rootCommand.UsageFunc()
+	rootCommand.SetUsageFunc(func(cmd *cobra.Command) error {
+		if cmd == rootCommand {
+			return renderRootUsage(cmd)
+		}
+
+		return defaultUsage(cmd)
+	})
+
+	for name, values := range map[string][]string{
+		"sort":         {"name", "mtime", "size", "none"},
+		"protocol":     {"auto", "kitty", "halfblock"},
+		"bg":           {"dark", "light", "checker"},
+		completionFlag: {shellBash, shellZsh, shellFish},
+	} {
+		complete := cobra.FixedCompletions(values, cobra.ShellCompDirectiveNoFileComp)
+		if err := rootCommand.RegisterFlagCompletionFunc(name, complete); err != nil {
+			panic(fmt.Sprintf("register completion for --%s: %v", name, err))
+		}
+	}
 
 	return rootCommand
 }
 
-func (o *rootOptions) run(cmd *cobra.Command, args []string) error {
-	if o.showVersion {
-		_, err := fmt.Fprintf(cmd.OutOrStdout(), "%s\n", versionText())
-		if err != nil {
-			return fmt.Errorf("print version: %w", err)
-		}
+func (o *rootOptions) addViewerFlags(flags *pflag.FlagSet) {
+	flags.BoolVarP(&o.watch, "watch", "w", false, "Reload image when file changes")
+	flags.BoolVarP(&o.output, "output", "o", false, "Print marked paths to stdout on exit")
+	flags.BoolVar(&o.borderless, "borderless", false, "Hide border and footer on startup")
+	flags.BoolVar(&o.native, "native", false, "Start at 1:1 native pixel zoom")
+	flags.BoolVarP(&o.compare, "compare", "c", false, "Start with before/after compare armed")
+	flags.StringVar(&o.background, "bg", "dark", "Set background")
+	flags.StringVar(&o.protocol, "protocol", "auto", "Set graphics protocol")
+	flags.BoolVarP(&o.recursive, "recursive", "r", false, "Discover images in subdirectories")
+	flags.StringVarP(&o.sort, "sort", "s", "name", "Sort discovered images")
+	flags.BoolVar(&o.reverse, "reverse", false, "Reverse discovered sort order")
+	flags.IntVarP(&o.startIndex, indexFlag, "i", 0, "Start at image index (>= 0)")
+	flags.BoolVar(&o.noGallery, "no-gallery", false, "Disable sibling image discovery")
 
+	setMetavar(flags, "bg", "<dark|light|checker>")
+	setMetavar(flags, "protocol", "<auto|kitty|halfblock>")
+	setMetavar(flags, "sort", "<name|mtime|size|none>")
+	setMetavar(flags, indexFlag, "<n>")
+}
+
+func (o *rootOptions) addActionFlags(flags *pflag.FlagSet) {
+	flags.StringVar(
+		&o.fitSize,
+		fitSizeFlag,
+		"",
+		"Print popup dimensions for terminal",
+	)
+	flags.IntVar(
+		&o.thumbMaxPx,
+		thumbFlag,
+		0,
+		"Print '<w> <h> <base64-png>' (>= 1)",
+	)
+	flags.StringVar(&o.completionShell, completionFlag, "", "Print shell completion script")
+	flags.BoolVarP(&o.showVersion, "version", "V", false, "Print version")
+
+	setMetavar(flags, fitSizeFlag, "<cols>x<rows>")
+	setMetavar(flags, thumbFlag, "<px>")
+	setMetavar(flags, completionFlag, "<bash|zsh|fish>")
+}
+
+// validate rejects every invalid invocation before any input is read.
+func (o *rootOptions) validate(cmd *cobra.Command, args []string) error {
+	if err := cmd.ValidateRequiredFlags(); err != nil {
+		return fmt.Errorf("missing flags: %w", err)
+	}
+
+	if err := cmd.ValidateFlagGroups(); err != nil {
+		return fmt.Errorf("conflicting flags: %w", err)
+	}
+
+	if cmd.Flags().Changed(completionFlag) {
+		switch o.completionShell {
+		case shellBash, shellZsh, shellFish:
+		default:
+			return fmt.Errorf("%w %q (want bash, zsh, or fish)", errInvalidShell, o.completionShell)
+		}
+	}
+
+	if o.showVersion || o.completionShell != "" {
 		return nil
 	}
 
@@ -146,28 +257,106 @@ func (o *rootOptions) run(cmd *cobra.Command, args []string) error {
 		return err
 	}
 
-	stdinData, err := readStdinImage(cmd.InOrStdin(), args)
+	o.settings = settings
+
+	if err := o.validateBounds(cmd.Flags()); err != nil {
+		return err
+	}
+
+	return validateArgs(cmd.Flags(), args)
+}
+
+func (o *rootOptions) validateBounds(flags *pflag.FlagSet) error {
+	if flags.Changed(thumbFlag) && o.thumbMaxPx < 1 {
+		return fmt.Errorf("%w for --%s: %d (want >= 1)", errValueTooSmall, thumbFlag, o.thumbMaxPx)
+	}
+
+	if flags.Changed(indexFlag) && o.startIndex < 0 {
+		return fmt.Errorf("%w for --%s: %d (want >= 0)", errValueTooSmall, indexFlag, o.startIndex)
+	}
+
+	if flags.Changed(fitSizeFlag) {
+		_, _, err := parseGrid(o.fitSize)
+
+		return err
+	}
+
+	return nil
+}
+
+func validateArgs(flags *pflag.FlagSet, args []string) error {
+	if len(args) <= 1 {
+		return nil
+	}
+
+	if slices.Contains(args, stdinArg) {
+		return errStdinMixed
+	}
+
+	if flags.Changed(fitSizeFlag) || flags.Changed(thumbFlag) {
+		return fmt.Errorf("%w, got %d", errTooManyInputs, len(args))
+	}
+
+	return nil
+}
+
+func (o *rootOptions) run(cmd *cobra.Command, args []string) error {
+	// Without a handler, writing to a closed pipe kills the process instead of
+	// returning EPIPE. Child processes would inherit an ignored signal, but not this.
+	brokenPipe := make(chan os.Signal, 1)
+
+	signal.Notify(brokenPipe, unix.SIGPIPE)
+	defer signal.Stop(brokenPipe)
+
+	if o.showVersion {
+		if _, err := fmt.Fprintln(cmd.OutOrStdout(), versionText()); err != nil {
+			return fmt.Errorf("print version: %w", err)
+		}
+
+		return nil
+	}
+
+	if o.completionShell != "" {
+		return o.printCompletion(cmd)
+	}
+
+	stdinData, err := readStdinImage(cmd.Context(), cmd.InOrStdin(), args)
 	if err != nil {
 		return err
 	}
 
 	switch {
 	case len(args) == 0 && stdinData == nil:
-		if err := cmd.Help(); err != nil {
-			return fmt.Errorf("show help: %w", err)
-		}
-
-		return nil
-	case o.fitSize != "":
-		return o.printFitSize(cmd.OutOrStdout(), args, stdinData)
-	case cmd.Flags().Changed("thumb"):
-		return o.printThumbnail(cmd.OutOrStdout(), args, stdinData)
+		return usageError{err: errMissingInput}
+	case cmd.Flags().Changed(fitSizeFlag):
+		return o.printFitSize(cmd, args, stdinData)
+	case cmd.Flags().Changed(thumbFlag):
+		return o.printThumbnail(cmd, args, stdinData)
 	default:
-		return o.runViewer(cmd, args, stdinData, settings)
+		return o.runViewer(cmd, args, stdinData)
 	}
 }
 
-func (o *rootOptions) printFitSize(out io.Writer, args []string, stdinData []byte) error {
+func (o *rootOptions) printCompletion(cmd *cobra.Command) error {
+	var err error
+
+	switch out := cmd.OutOrStdout(); o.completionShell {
+	case shellBash:
+		err = cmd.GenBashCompletionV2(out, true)
+	case shellZsh:
+		err = cmd.GenZshCompletion(out)
+	case shellFish:
+		err = cmd.GenFishCompletion(out, true)
+	}
+
+	if err != nil {
+		return fmt.Errorf("print %s completion: %w", o.completionShell, err)
+	}
+
+	return nil
+}
+
+func (o *rootOptions) printFitSize(cmd *cobra.Command, args []string, stdinData []byte) error {
 	chromeCols, chromeRows := popupChromeCols, popupChromeRows
 	if o.borderless {
 		chromeCols, chromeRows = 0, 0
@@ -179,38 +368,43 @@ func (o *rootOptions) printFitSize(out io.Writer, args []string, stdinData []byt
 	)
 
 	if stdinData != nil {
-		imgW, imgH, err = media.DimensionsBytes(stdinData)
+		imgW, imgH, err = media.DimensionsBytes(cmd.Context(), stdinData)
 	} else {
-		imgW, imgH, err = media.Dimensions(args[0])
+		imgW, imgH, err = media.Dimensions(cmd.Context(), args[0])
 	}
 
 	if err != nil {
 		return fmt.Errorf("read image dimensions: %w", err)
 	}
 
-	w, h, err := computeFitPopupSize(o.fitSize, imgW, imgH, chromeCols, chromeRows)
+	w, h, err := fitPopupSize(o.fitSize, imgW, imgH, chromeCols, chromeRows)
 	if err != nil {
 		return err
 	}
 
-	if _, err := fmt.Fprintf(out, "%d %d\n", w, h); err != nil {
+	if _, err := fmt.Fprintf(cmd.OutOrStdout(), "%d %d\n", w, h); err != nil {
 		return fmt.Errorf("print popup size: %w", err)
 	}
 
 	return nil
 }
 
-func (o *rootOptions) printThumbnail(out io.Writer, args []string, stdinData []byte) error {
+func (o *rootOptions) printThumbnail(
+	cmd *cobra.Command,
+	args []string,
+	stdinData []byte,
+) error {
 	var (
+		ctx          = cmd.Context()
 		origW, origH int
 		pngBytes     []byte
 		err          error
 	)
 
 	if stdinData != nil {
-		origW, origH, pngBytes, err = media.ThumbnailBytes(stdinData, o.thumbMaxPx)
+		origW, origH, pngBytes, err = media.ThumbnailBytes(ctx, stdinData, o.thumbMaxPx)
 	} else {
-		origW, origH, pngBytes, err = media.Thumbnail(args[0], o.thumbMaxPx)
+		origW, origH, pngBytes, err = media.Thumbnail(ctx, args[0], o.thumbMaxPx)
 	}
 
 	if err != nil {
@@ -218,31 +412,31 @@ func (o *rootOptions) printThumbnail(out io.Writer, args []string, stdinData []b
 	}
 
 	encoded := base64.StdEncoding.EncodeToString(pngBytes)
-	if _, err := fmt.Fprintf(out, "%d %d %s\n", origW, origH, encoded); err != nil {
+
+	if _, err := fmt.Fprintf(cmd.OutOrStdout(), "%d %d %s\n", origW, origH, encoded); err != nil {
 		return fmt.Errorf("print thumbnail: %w", err)
 	}
 
 	return nil
 }
 
-func computeFitPopupSize(
+func fitPopupSize(
 	spec string,
 	imgW int,
 	imgH int,
 	chromeCols int,
 	chromeRows int,
 ) (int, int, error) {
-	gridPart, cellPart, hasCell := strings.Cut(spec, ":")
-	termCols, termRows, err := parsePair(gridPart)
-	if err != nil || termCols <= 0 || termRows <= 0 {
-		return 0, 0, fmt.Errorf("invalid terminal size %q", spec)
+	termCols, termRows, err := parseGrid(spec)
+	if err != nil {
+		return 0, 0, err
 	}
 
 	cellW, cellH := fallbackCellW, fallbackCellH
-	if hasCell && cellPart != "" {
-		if cw, ch, err := parsePair(cellPart); err == nil && cw > 0 && ch > 0 {
-			cellW, cellH = cw, ch
-		}
+
+	_, cellPart, _ := strings.Cut(spec, ":")
+	if cw, ch, err := parsePair(cellPart); err == nil && cw > 0 && ch > 0 {
+		cellW, cellH = cw, ch
 	}
 
 	maxW := max(1, min(termCols, int(math.Floor(float64(termCols)*popupMaxRatio))))
@@ -265,20 +459,35 @@ func computeFitPopupSize(
 	return min(maxW, popW), min(maxH, popH), nil
 }
 
+func parseGrid(spec string) (int, int, error) {
+	gridPart, _, _ := strings.Cut(spec, ":")
+
+	cols, rows, err := parsePair(gridPart)
+	if err != nil {
+		return 0, 0, fmt.Errorf("%w %q: %w", errInvalidTerminalSize, spec, err)
+	}
+
+	if cols <= 0 || rows <= 0 {
+		return 0, 0, fmt.Errorf("%w %q: want positive numbers", errInvalidTerminalSize, spec)
+	}
+
+	return cols, rows, nil
+}
+
 func parsePair(s string) (int, int, error) {
 	a, b, ok := strings.Cut(s, "x")
 	if !ok {
-		return 0, 0, fmt.Errorf("expected WxH, got %q", s)
+		return 0, 0, fmt.Errorf("%w, got %q", errInvalidDimensionPair, s)
 	}
 
 	w, err := strconv.Atoi(a)
 	if err != nil {
-		return 0, 0, err
+		return 0, 0, fmt.Errorf("%w %q: %w", errInvalidDimensionPair, s, err)
 	}
 
 	h, err := strconv.Atoi(b)
 	if err != nil {
-		return 0, 0, err
+		return 0, 0, fmt.Errorf("%w %q: %w", errInvalidDimensionPair, s, err)
 	}
 
 	return w, h, nil
@@ -307,4 +516,39 @@ func versionText() string {
 	}
 
 	return fmt.Sprintf("kiv %s (%s)", v, c)
+}
+
+// renderError reports err on errOut and returns the exit code for it.
+func renderError(errOut io.Writer, cmd *cobra.Command, err error, color bool) int {
+	switch {
+	case err == nil, errors.Is(err, syscall.EPIPE):
+		return exitOK
+	case errors.Is(err, context.Canceled) && cmd.Context().Err() != nil:
+		return exitInterrupted
+	}
+
+	prefix := "kiv:"
+	if color {
+		prefix = styleError + prefix + styleReset
+	}
+
+	uErr, ok := errors.AsType[usageError](err)
+	if !ok {
+		_, _ = fmt.Fprintf(errOut, "%s %v\n", prefix, err) // there is nowhere left to report to
+
+		return exitFailure
+	}
+
+	hint := fmt.Sprintf("Run '%s --help' for details.", cmd.CommandPath())
+	if color {
+		hint = styleDim + hint + styleReset
+	}
+
+	_, _ = fmt.Fprintf(errOut, "%s %v\n\nUsage: %s\n\n%s\n", prefix, uErr, cmd.UseLine(), hint)
+
+	return exitUsage
+}
+
+func colorEnabled(file *os.File) bool {
+	return isTerminal(file) && os.Getenv("NO_COLOR") == "" && os.Getenv("TERM") != "dumb"
 }

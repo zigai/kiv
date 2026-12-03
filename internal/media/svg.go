@@ -2,6 +2,7 @@ package media
 
 import (
 	"bytes"
+	"context"
 	"encoding/xml"
 	"io"
 	"math"
@@ -50,12 +51,12 @@ func xmlRoot(data []byte) (xml.StartElement, bool) {
 	}
 }
 
-func svgDimensions(s source) (int, int, error) {
+func svgDimensions(ctx context.Context, s source) (int, int, error) {
 	if w, h, ok := svgRasterSize(s.data); ok {
 		return w, h, nil
 	}
 
-	pngBytes, err := rasterizeSVG(s)
+	pngBytes, err := rasterizeSVG(ctx, s)
 	if err != nil {
 		return 0, 0, err
 	}
@@ -63,7 +64,7 @@ func svgDimensions(s source) (int, int, error) {
 	return pngDimensions(bytes.NewReader(pngBytes))
 }
 
-func rasterizeSVG(s source) ([]byte, error) {
+func rasterizeSVG(ctx context.Context, s source) ([]byte, error) {
 	input := s.file
 	if input == "" {
 		input = "-"
@@ -88,6 +89,7 @@ func rasterizeSVG(s source) ([]byte, error) {
 	var out bytes.Buffer
 
 	err := runConverter(
+		ctx,
 		s,
 		&out,
 		// A file name lets librsvg resolve images the SVG references.

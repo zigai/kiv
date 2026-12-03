@@ -2,6 +2,7 @@ package media_test
 
 import (
 	"bytes"
+	"context"
 	"encoding/binary"
 	"errors"
 	"image"
@@ -343,7 +344,7 @@ func TestBytesAPIMatchesFiles(t *testing.T) {
 		t.Fatalf("set mtime: %v", err)
 	}
 
-	fromFile, err := media.Load(path)
+	fromFile, err := media.Load(t.Context(), path)
 	if err != nil {
 		t.Fatalf("load: %v", err)
 	}
@@ -352,7 +353,7 @@ func TestBytesAPIMatchesFiles(t *testing.T) {
 		t.Fatalf("file metadata = %v, %d bytes", fromFile.ModTime, fromFile.FileSize)
 	}
 
-	fromBytes, err := media.LoadBytes("stdin", data)
+	fromBytes, err := media.LoadBytes(t.Context(), "stdin", data)
 	if err != nil {
 		t.Fatalf("load bytes: %v", err)
 	}
@@ -363,11 +364,11 @@ func TestBytesAPIMatchesFiles(t *testing.T) {
 		t.Fatalf("bytes image %s %s differs from file image", fromBytes.Path, fromBytes.Format)
 	}
 
-	if w, h, err := media.DimensionsBytes(data); err != nil || w != 4 || h != 6 {
+	if w, h, err := media.DimensionsBytes(t.Context(), data); err != nil || w != 4 || h != 6 {
 		t.Fatalf("dimensions = %dx%d, %v, want 4x6", w, h, err)
 	}
 
-	w, h, thumb, err := media.ThumbnailBytes(data, 3)
+	w, h, thumb, err := media.ThumbnailBytes(t.Context(), data, 3)
 	if err != nil || w != 4 || h != 6 {
 		t.Fatalf("thumbnail original = %dx%d, %v, want 4x6", w, h, err)
 	}
@@ -377,9 +378,48 @@ func TestBytesAPIMatchesFiles(t *testing.T) {
 	}
 
 	for _, junk := range [][]byte{nil, []byte("not an image"), []byte("<html><svg/></html>")} {
-		if _, err := media.LoadBytes("-", junk); !errors.Is(err, media.ErrUnsupported) {
+		if _, err := media.LoadBytes(
+			t.Context(),
+			"-",
+			junk,
+		); !errors.Is(
+			err,
+			media.ErrUnsupported,
+		) {
 			t.Fatalf("LoadBytes(%q) error = %v, want ErrUnsupported", junk, err)
 		}
+	}
+}
+
+func TestCancelledContextStopsBeforeReading(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+
+	data := writePNG(t, filepath.Join(t.TempDir(), "sample.png"), 4, 4)
+	missing := filepath.Join(t.TempDir(), "missing.png")
+
+	_, loadErr := media.Load(ctx, missing)
+	_, loadBytesErr := media.LoadBytes(ctx, "sample.png", data)
+	_, _, dimensionsErr := media.Dimensions(ctx, missing)
+	_, _, dimensionsBytesErr := media.DimensionsBytes(ctx, data)
+
+	for name, err := range map[string]error{
+		"Load":            loadErr,
+		"LoadBytes":       loadBytesErr,
+		"Dimensions":      dimensionsErr,
+		"DimensionsBytes": dimensionsBytesErr,
+	} {
+		if !errors.Is(err, context.Canceled) {
+			t.Errorf("%s error = %v, want context.Canceled", name, err)
+		}
+	}
+
+	if _, _, _, err := media.Thumbnail(ctx, missing, 2); !errors.Is(err, context.Canceled) {
+		t.Errorf("Thumbnail error = %v, want context.Canceled", err)
+	}
+
+	if _, _, _, err := media.ThumbnailBytes(ctx, data, 2); !errors.Is(err, context.Canceled) {
+		t.Errorf("ThumbnailBytes error = %v, want context.Canceled", err)
 	}
 }
 
@@ -388,7 +428,7 @@ func TestLoadPNGPassThroughAndJPEGTranscode(t *testing.T) {
 	pngPath := filepath.Join(dir, "sample.png")
 	rawPNG := writePNG(t, pngPath, 32, 16)
 
-	img, err := media.Load(pngPath)
+	img, err := media.Load(t.Context(), pngPath)
 	if err != nil {
 		t.Fatalf("load png: %v", err)
 	}
@@ -404,7 +444,7 @@ func TestLoadPNGPassThroughAndJPEGTranscode(t *testing.T) {
 	jpgPath := filepath.Join(dir, "sample.jpg")
 	writeJPEG(t, jpgPath, 24, 12)
 
-	jpgImg, err := media.Load(jpgPath)
+	jpgImg, err := media.Load(t.Context(), jpgPath)
 	if err != nil {
 		t.Fatalf("load jpeg: %v", err)
 	}
@@ -429,7 +469,7 @@ func TestLoadRejectsCorruptFile(t *testing.T) {
 		t.Fatalf("write corrupt file: %v", err)
 	}
 
-	if _, err := media.Load(badPath); err == nil {
+	if _, err := media.Load(t.Context(), badPath); err == nil {
 		t.Fatal("expected error loading corrupt image")
 	}
 }
@@ -440,7 +480,7 @@ func TestThumbnailDownscalesAndConvertsFormats(t *testing.T) {
 	largePNG := filepath.Join(dir, "large.png")
 	writePNG(t, largePNG, 2000, 1000)
 
-	origW, origH, thumbPNG, err := media.Thumbnail(largePNG, 480)
+	origW, origH, thumbPNG, err := media.Thumbnail(t.Context(), largePNG, 480)
 	if err != nil {
 		t.Fatalf("thumbnail large png: %v", err)
 	}
@@ -462,7 +502,7 @@ func TestThumbnailDownscalesAndConvertsFormats(t *testing.T) {
 	smallJPG := filepath.Join(dir, "small.jpg")
 	writeJPEG(t, smallJPG, 120, 80)
 
-	origW, origH, jpgThumb, err := media.Thumbnail(smallJPG, 480)
+	origW, origH, jpgThumb, err := media.Thumbnail(t.Context(), smallJPG, 480)
 	if err != nil {
 		t.Fatalf("thumbnail small jpg: %v", err)
 	}
@@ -480,7 +520,7 @@ func TestThumbnailDownscalesAndConvertsFormats(t *testing.T) {
 		t.Fatalf("jpg thumb dims = %dx%d, want 120x80", cfg.Width, cfg.Height)
 	}
 
-	if _, _, _, err := media.Thumbnail(largePNG, 0); err == nil {
+	if _, _, _, err := media.Thumbnail(t.Context(), largePNG, 0); err == nil {
 		t.Fatal("expected error for non-positive maxDim")
 	}
 }
@@ -597,7 +637,7 @@ func TestDimensionsOfLargeFiles(t *testing.T) {
 				t.Fatalf("write image: %v", err)
 			}
 
-			w, h, err := media.Dimensions(path)
+			w, h, err := media.Dimensions(t.Context(), path)
 			if err != nil || w != tt.w || h != tt.h {
 				t.Fatalf("dimensions = %dx%d, %v, want %dx%d", w, h, err, tt.w, tt.h)
 			}
@@ -631,7 +671,7 @@ func TestDimensionsDoesNotLoadPixelData(t *testing.T) {
 
 		runtime.ReadMemStats(&before)
 
-		if _, _, err := media.Dimensions(path); err != nil {
+		if _, _, err := media.Dimensions(t.Context(), path); err != nil {
 			t.Fatalf("dimensions: %v", err)
 		}
 
@@ -657,7 +697,7 @@ func TestLoadRejectsDamagedPNG(t *testing.T) {
 
 	for name, data := range tests {
 		t.Run(name, func(t *testing.T) {
-			if _, err := media.LoadBytes("damaged.png", data); err == nil {
+			if _, err := media.LoadBytes(t.Context(), "damaged.png", data); err == nil {
 				t.Fatal("expected error")
 			}
 		})
@@ -713,7 +753,7 @@ func TestLoadDescribesPNGLikeADecoder(t *testing.T) {
 
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
-			img, err := media.LoadBytes("sample.png", tt.data)
+			img, err := media.LoadBytes(t.Context(), "sample.png", tt.data)
 			if err != nil {
 				t.Fatalf("load: %v", err)
 			}
@@ -754,7 +794,7 @@ func TestLoadJPEGKeepsDecodedPixels(t *testing.T) {
 				t.Fatalf("decode jpeg: %v", err)
 			}
 
-			img, err := media.LoadBytes("photo.jpg", buf.Bytes())
+			img, err := media.LoadBytes(t.Context(), "photo.jpg", buf.Bytes())
 			if err != nil {
 				t.Fatalf("load: %v", err)
 			}

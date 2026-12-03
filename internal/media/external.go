@@ -8,6 +8,12 @@ import (
 	"os"
 	"os/exec"
 	"strings"
+	"time"
+)
+
+const (
+	defaultConverterTimeout = 30 * time.Second
+	converterWaitDelay      = time.Second
 )
 
 // ErrNoConverter reports that a format needs an external program and none of
@@ -24,7 +30,16 @@ type converter struct {
 // runConverter feeds the source on stdin instead of naming the file, because
 // magick gives special meaning to characters in file names. A source without
 // loaded data is streamed from its file.
-func runConverter(s source, out *bytes.Buffer, converters ...converter) error {
+func runConverter(
+	ctx context.Context,
+	s source,
+	out *bytes.Buffer,
+	converters ...converter,
+) error {
+	if err := ctx.Err(); err != nil {
+		return fmt.Errorf("convert %s image: %w", s.format, err)
+	}
+
 	var errs []error
 
 	names := make([]string, 0, len(converters))
@@ -39,7 +54,11 @@ func runConverter(s source, out *bytes.Buffer, converters ...converter) error {
 
 		out.Reset()
 
-		if err := conv.run(bin, s, out); err != nil {
+		if err := conv.run(ctx, bin, s, out); err != nil {
+			if ctx.Err() != nil {
+				return err
+			}
+
 			errs = append(errs, err)
 
 			continue
@@ -60,10 +79,21 @@ func runConverter(s source, out *bytes.Buffer, converters ...converter) error {
 	return errors.Join(errs...)
 }
 
-func (c converter) run(bin string, s source, out *bytes.Buffer) error {
+func (c converter) run(ctx context.Context, bin string, s source, out *bytes.Buffer) error {
+	cmdCtx := ctx
+
+	if _, hasDeadline := ctx.Deadline(); !hasDeadline {
+		var cancel context.CancelFunc
+
+		cmdCtx, cancel = context.WithTimeout(ctx, defaultConverterTimeout)
+		defer cancel()
+	}
+
 	var stderr bytes.Buffer
 
-	cmd := exec.CommandContext(context.Background(), bin, c.args...)
+	cmd := exec.CommandContext(cmdCtx, bin, c.args...)
+	// A killed converter's own children can keep its output pipes open.
+	cmd.WaitDelay = converterWaitDelay
 	cmd.Stdin = bytes.NewReader(s.data)
 	cmd.Stdout = out
 	cmd.Stderr = &stderr
@@ -79,7 +109,12 @@ func (c converter) run(bin string, s source, out *bytes.Buffer) error {
 	}
 
 	err := cmd.Run()
-	if err == nil && out.Len() == 0 {
+
+	switch {
+	case err != nil && cmdCtx.Err() != nil:
+		// Run reports a killed process as "signal: killed".
+		err = cmdCtx.Err()
+	case err == nil && out.Len() == 0:
 		err = errNoOutput
 	}
 

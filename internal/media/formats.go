@@ -2,6 +2,7 @@ package media
 
 import (
 	"bytes"
+	"context"
 	"encoding/binary"
 	"fmt"
 	"image"
@@ -107,14 +108,14 @@ func detectFormat(path string, data []byte) string {
 	}
 }
 
-func (s source) dimensions() (int, int, error) {
+func (s source) dimensions(ctx context.Context) (int, int, error) {
 	switch s.format {
 	case formatICO:
 		return icoDimensions(io.NewSectionReader(bytes.NewReader(s.data), 0, int64(len(s.data))))
 	case formatSVG:
-		return svgDimensions(s)
+		return svgDimensions(ctx, s)
 	case formatAVIF, formatHEIC, formatHEIF:
-		return isoBMFFDimensions(s)
+		return isoBMFFDimensions(ctx, s)
 	}
 
 	cfg, _, err := image.DecodeConfig(bytes.NewReader(s.data))
@@ -131,8 +132,8 @@ func (s source) dimensions() (int, int, error) {
 	return w, h, nil
 }
 
-func (s source) decode(maxFrames int) (picture, error) {
-	pic, err := s.decodeUnoriented(maxFrames)
+func (s source) decode(ctx context.Context, maxFrames int) (picture, error) {
+	pic, err := s.decodeUnoriented(ctx, maxFrames)
 	if err != nil {
 		return picture{}, err
 	}
@@ -176,7 +177,7 @@ func (s source) decode(maxFrames int) (picture, error) {
 	return pic, nil
 }
 
-func (s source) decodeUnoriented(maxFrames int) (picture, error) {
+func (s source) decodeUnoriented(ctx context.Context, maxFrames int) (picture, error) {
 	switch s.format {
 	case formatICO:
 		img, err := decodeICO(s.data)
@@ -185,12 +186,12 @@ func (s source) decodeUnoriented(maxFrames int) (picture, error) {
 	case formatGIF:
 		return decodeGIF(s.data, maxFrames)
 	case formatSVG:
-		return decodeConverted(rasterizeSVG(s))
+		return decodeConverted(rasterizeSVG(ctx, s))
 	case formatAVIF, formatHEIC, formatHEIF:
-		return decodeConverted(convertISOBMFF(s))
+		return decodeConverted(convertISOBMFF(ctx, s))
 	case formatWebP:
 		if anim, ok := parseWebPAnimation(s.data); ok {
-			return decodeAnimatedWebP(s.data, anim, maxFrames)
+			return decodeAnimatedWebP(ctx, s.data, anim, maxFrames)
 		}
 	}
 
@@ -242,10 +243,10 @@ func isoBMFFFormat(data []byte) string {
 	return format
 }
 
-func isoBMFFDimensions(s source) (int, int, error) {
+func isoBMFFDimensions(ctx context.Context, s source) (int, int, error) {
 	var out bytes.Buffer
 
-	err := runConverter(s, &out, converter{
+	err := runConverter(ctx, s, &out, converter{
 		name: "magick",
 		args: []string{"identify", "-ping", "-format", "%w %h", magickInput(s.format, "[0]")},
 	})
@@ -256,7 +257,7 @@ func isoBMFFDimensions(s source) (int, int, error) {
 		}
 	}
 
-	pngBytes, err := convertISOBMFF(s)
+	pngBytes, err := convertISOBMFF(ctx, s)
 	if err != nil {
 		return 0, 0, err
 	}
@@ -264,10 +265,11 @@ func isoBMFFDimensions(s source) (int, int, error) {
 	return pngDimensions(bytes.NewReader(pngBytes))
 }
 
-func convertISOBMFF(s source) ([]byte, error) {
+func convertISOBMFF(ctx context.Context, s source) ([]byte, error) {
 	var out bytes.Buffer
 
 	err := runConverter(
+		ctx,
 		s,
 		&out,
 		converter{name: "magick", args: []string{magickInput(s.format, "[0]"), "png:-"}},

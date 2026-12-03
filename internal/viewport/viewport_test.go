@@ -109,16 +109,16 @@ func TestExtremeZoomNeverProducesZeroCrop(t *testing.T) {
 func TestZoomOutBelowFitSnapsToFit(t *testing.T) {
 	vp := viewport.New(1600, 900, 80, 30, 10, 20)
 	vp.ZoomCenter(2.0)
-	if vp.Fitted {
-		t.Fatal("expected Fitted=false after zooming in")
+	if vp.IsFitted() {
+		t.Fatal("expected IsFitted()=false after zooming in")
 	}
 
 	for range 10 {
 		vp.ZoomCenter(0.5)
 	}
 
-	if !vp.Fitted {
-		t.Fatal("expected Fitted=true after zooming back out to fit")
+	if !vp.IsFitted() {
+		t.Fatal("expected IsFitted()=true after zooming back out to fit")
 	}
 
 	if math.Abs(vp.Scale-vp.FitScale()) > 1e-6 {
@@ -131,11 +131,11 @@ func TestSmallImageNativeZoomOutDoesNotSnapUpToFit(t *testing.T) {
 	vp.SetNative()                                // Scale = 1.0
 	vp.ZoomCenter(0.5)                            // Should zoom to 0.5, not snap up to 8.0
 
-	if vp.Fitted || vp.Scale >= 1.0 {
+	if vp.IsFitted() || vp.Scale >= 1.0 {
 		t.Fatalf(
 			"expected small image zoom-out below native to stay < 1.0, got scale=%f fitted=%v",
 			vp.Scale,
-			vp.Fitted,
+			vp.IsFitted(),
 		)
 	}
 }
@@ -148,7 +148,7 @@ func TestSyncFromPreservesRelativeZoomAndCenter(t *testing.T) {
 	after := viewport.New(2000, 1000, 80, 30, 10, 20)
 	after.SyncFrom(before)
 
-	if after.Fitted {
+	if after.IsFitted() {
 		t.Fatal("expected synced viewport to stay zoomed")
 	}
 
@@ -380,8 +380,8 @@ func TestFitModeBadgeLabels(t *testing.T) {
 func assertFitMode(t *testing.T, vp viewport.State, want viewport.FitMode) {
 	t.Helper()
 
-	if vp.FitMode != want || vp.Fitted != (want == viewport.FitContain) {
-		t.Fatalf("mode = %d fitted = %v, want mode %d", vp.FitMode, vp.Fitted, want)
+	if vp.FitMode != want {
+		t.Fatalf("mode = %d, want %d", vp.FitMode, want)
 	}
 }
 

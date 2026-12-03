@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"context"
 	"maps"
 	"os"
 	"slices"
@@ -50,15 +51,15 @@ type Options struct {
 	StartBackground  media.Background
 	Protocol         kitty.Protocol // ProtocolAuto selects ProtocolKitty
 	ProtocolFallback bool           // detection found no Kitty graphics support
-	Passthrough      bool
+	Framing          kitty.Framing
 	LocalTransport   bool // the terminal can read this machine's files and shared memory
 	CellW            int
 	CellH            int
 	CellDetector     func() (int, int)
-	Loader           func(string) (*media.Image, error)
-	Opener           func(string) error
-	ClipboardCopy    func([]byte) error
-	Trasher          func(string) error
+	Loader           func(context.Context, string) (*media.Image, error)
+	Opener           func(context.Context, string) error
+	ClipboardCopy    func(context.Context, []byte) error
+	Trasher          func(context.Context, string) error
 	Watcher          *sys.Watcher // created on demand when nil; a given watcher is not closed
 }
 
@@ -82,6 +83,10 @@ type (
 
 //exhaustruct:optional
 type viewer struct {
+	//nolint:containedctx // Session lifecycle context, canceled by quit and Close.
+	ctx    context.Context
+	cancel context.CancelFunc
+
 	paths        []string
 	index        int
 	compareIndex int
@@ -96,7 +101,7 @@ type viewer struct {
 	quitting         bool
 	protocol         kitty.Protocol
 	protocolFallback bool
-	passthrough      bool
+	framing          kitty.Framing
 	borderless       bool
 	cellW            int
 	cellH            int
@@ -106,10 +111,10 @@ type viewer struct {
 	styles           uiStyles
 
 	cellDetector  func() (int, int)
-	loader        func(string) (*media.Image, error)
-	opener        func(string) error
-	clipboardCopy func([]byte) error
-	trasher       func(string) error
+	loader        func(context.Context, string) (*media.Image, error)
+	opener        func(context.Context, string) error
+	clipboardCopy func(context.Context, []byte) error
+	trasher       func(context.Context, string) error
 
 	preloaded   map[string]*media.Image
 	decoded     map[string]*decodedEntry
@@ -158,16 +163,24 @@ type viewer struct {
 	statusSeq   int
 }
 
-func NewModel(opts Options) Model {
+// NewModel starts a viewer session whose background work is canceled when ctx
+// is done, when the user quits, or by [Model.Close].
+func NewModel(ctx context.Context, opts Options) Model {
 	index := opts.InitialIndex
 	if index < 0 || index >= len(opts.Paths) {
 		index = 0
 	}
 
 	compareIndex := defaultCompareIndex(index, len(opts.Paths))
+
+	// Without a home directory, paths are shown in full instead of starting with ~.
 	home, _ := os.UserHomeDir()
 
+	sessionCtx, cancel := context.WithCancel(ctx)
+
 	v := &viewer{
+		ctx:              sessionCtx,
+		cancel:           cancel,
 		paths:            slices.Clone(opts.Paths),
 		index:            index,
 		compareIndex:     compareIndex,
@@ -179,7 +192,7 @@ func NewModel(opts Options) Model {
 		startWatch:       opts.StartWatch,
 		protocol:         opts.Protocol,
 		protocolFallback: opts.ProtocolFallback,
-		passthrough:      opts.Passthrough,
+		framing:          opts.Framing,
 		borderless:       opts.StartBorderless,
 		cellW:            opts.CellW,
 		cellH:            opts.CellH,
@@ -194,7 +207,7 @@ func NewModel(opts Options) Model {
 		decoded:          make(map[string]*decodedEntry),
 		inFlight:         make(map[string]uint64),
 		encoder: frameEncoder{
-			passthrough:    opts.Passthrough,
+			framing:        opts.Framing,
 			localTransport: opts.LocalTransport,
 			shared:         &sharedPixels{paths: make(map[string]struct{})},
 		},
@@ -212,7 +225,8 @@ func (m Model) Init() tea.Cmd {
 }
 
 func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
-	if m.viewer.quitting {
+	// Background work that finishes after the session ended has nothing to update.
+	if m.viewer.quitting || m.viewer.ctx.Err() != nil {
 		return m, nil
 	}
 
@@ -240,9 +254,11 @@ func (m Model) MarkedPaths() []string {
 	return marked
 }
 
-// Close releases the file watcher if the model created it, along with shared
-// memory that the terminal has not read. It is safe to call multiple times.
+// Close cancels background work and releases the file watcher if the model
+// created it, along with shared memory that the terminal has not read. It is
+// safe to call multiple times.
 func (m Model) Close() {
+	m.viewer.cancel()
 	m.viewer.closeWatcher()
 	m.viewer.encoder.shared.close()
 }
@@ -347,13 +363,14 @@ func (v *viewer) start() tea.Cmd {
 
 func (v *viewer) quit() tea.Cmd {
 	v.quitting = true
+	v.cancel()
 	v.closeWatcher()
 
 	if v.protocol == kitty.ProtocolHalfblock {
 		return tea.Quit
 	}
 
-	return tea.Sequence(tea.Raw(kitty.DeleteAll(v.passthrough)), tea.Quit)
+	return tea.Sequence(tea.Raw(kitty.DeleteAll(v.framing)), tea.Quit)
 }
 
 func (v *viewer) setStatus(text string) tea.Cmd {

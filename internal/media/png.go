@@ -35,7 +35,7 @@ var (
 	pngChunkOrder = []string{"IHDR", "PLTE", "tRNS", pngIDATChunk, "IEND"}
 )
 
-type pngInfo struct {
+type pngHeader struct {
 	width      int
 	height     int
 	colorModel string
@@ -56,20 +56,20 @@ func (p *encoderBufferPool) Put(buf *png.EncoderBuffer) {
 	p.buffers.Put(buf)
 }
 
-func inspectPNG(data []byte) (pngInfo, bool) {
+func inspectPNG(data []byte) (pngHeader, bool) {
 	cfg, err := png.DecodeConfig(bytes.NewReader(data))
 	if err != nil || string(data[pngFirstChunkIDOffset:][:4]) != pngChunkOrder[0] {
-		return pngInfo{}, false
+		return pngHeader{}, false
 	}
 
 	colorType, depth := data[pngColorTypeOffset], data[pngDepthOffset]
 
 	transparency, ok := checkPNGChunks(data[len(pngSignature):], colorType)
 	if !ok {
-		return pngInfo{}, false
+		return pngHeader{}, false
 	}
 
-	info := pngInfo{width: cfg.Width, height: cfg.Height, colorModel: "", hasAlpha: false}
+	info := pngHeader{width: cfg.Width, height: cfg.Height, colorModel: "", hasAlpha: false}
 	deep := depth == pngDeepChannel
 
 	switch {

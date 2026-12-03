@@ -30,12 +30,12 @@ type clipboardSystem struct {
 	getenv   func(key string) string
 	lookPath func(file string) (string, error)
 	cacheDir func() (string, error)
-	run      func(stdin []byte, bin string, args ...string) error
+	run      func(ctx context.Context, stdin []byte, bin string, args ...string) error
 }
 
 // CopyImagePNG places PNG-encoded data on the system clipboard.
-func CopyImagePNG(pngBytes []byte) error {
-	return copyImageWith(clipboardSystem{
+func CopyImagePNG(ctx context.Context, pngBytes []byte) error {
+	return copyImageWith(ctx, clipboardSystem{
 		goos:     runtime.GOOS,
 		getenv:   os.Getenv,
 		lookPath: exec.LookPath,
@@ -44,32 +44,32 @@ func CopyImagePNG(pngBytes []byte) error {
 	}, pngBytes)
 }
 
-func copyImageWith(system clipboardSystem, pngBytes []byte) error {
+func copyImageWith(ctx context.Context, system clipboardSystem, pngBytes []byte) error {
 	if len(pngBytes) == 0 {
 		return ErrEmptyImage
 	}
 
 	if system.goos == darwinOS {
-		return system.copyDarwin(pngBytes)
+		return system.copyDarwin(ctx, pngBytes)
 	}
 
 	wlCopy, wlErr := system.lookPath("wl-copy")
 	if wlErr == nil && system.getenv("WAYLAND_DISPLAY") != "" {
-		return system.run(pngBytes, wlCopy, "--type", pngMIME)
+		return system.run(ctx, pngBytes, wlCopy, "--type", pngMIME)
 	}
 
 	if xclip, err := system.lookPath("xclip"); err == nil {
-		return system.run(pngBytes, xclip, "-selection", "clipboard", "-t", pngMIME, "-i")
+		return system.run(ctx, pngBytes, xclip, "-selection", "clipboard", "-t", pngMIME, "-i")
 	}
 
 	if wlErr == nil {
-		return system.run(pngBytes, wlCopy, "--type", pngMIME)
+		return system.run(ctx, pngBytes, wlCopy, "--type", pngMIME)
 	}
 
 	return ErrNoClipboardTool
 }
 
-func (s clipboardSystem) copyDarwin(pngBytes []byte) error {
+func (s clipboardSystem) copyDarwin(ctx context.Context, pngBytes []byte) error {
 	osascript, err := s.lookPath("osascript")
 	if err != nil {
 		return fmt.Errorf("find osascript: %w", err)
@@ -95,6 +95,7 @@ func (s clipboardSystem) copyDarwin(pngBytes []byte) error {
 	err = errors.Join(writeErr, file.Close())
 	if err == nil {
 		err = s.run(
+			ctx,
 			nil,
 			osascript,
 			"-e", "on run argv",
@@ -111,11 +112,15 @@ func (s clipboardSystem) copyDarwin(pngBytes []byte) error {
 	return nil
 }
 
-func runClipboardTool(stdin []byte, bin string, args ...string) error {
-	ctx, cancel := context.WithTimeout(context.Background(), clipboardTimeout)
+func runClipboardTool(ctx context.Context, stdin []byte, bin string, args ...string) error {
+	if err := ctx.Err(); err != nil {
+		return fmt.Errorf("run %s: %w", filepath.Base(bin), err)
+	}
+
+	toolCtx, cancel := context.WithTimeout(ctx, clipboardTimeout)
 	defer cancel()
 
-	cmd := exec.CommandContext(ctx, bin, args...)
+	cmd := exec.CommandContext(toolCtx, bin, args...)
 	cmd.Stdin = bytes.NewReader(stdin)
 	// wl-copy and xclip leave a background process serving the clipboard. An
 	// output pipe would be inherited by it and block Run until it exits.
@@ -124,7 +129,7 @@ func runClipboardTool(stdin []byte, bin string, args ...string) error {
 	cmd.WaitDelay = time.Second
 
 	if err := cmd.Run(); err != nil {
-		return fmt.Errorf("run %s: %w", filepath.Base(bin), errors.Join(err, ctx.Err()))
+		return fmt.Errorf("run %s: %w", filepath.Base(bin), errors.Join(err, toolCtx.Err()))
 	}
 
 	return nil

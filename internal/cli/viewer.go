@@ -47,19 +47,18 @@ func (o *rootOptions) runViewer(
 	cmd *cobra.Command,
 	args []string,
 	stdinData []byte,
-	settings viewerSettings,
 ) error {
 	opts := tui.Options{
 		StartNative:     o.native,
 		StartCompare:    o.compare,
 		StartBorderless: o.borderless,
 		StartWatch:      o.watch,
-		StartBackground: settings.background,
-		Protocol:        settings.protocol,
-		Passthrough:     kitty.ShouldPassthrough(),
+		StartBackground: o.settings.background,
+		Protocol:        o.settings.protocol,
+		Framing:         kitty.DetectFraming(cmd.Context()),
 	}
 
-	err := o.selectImages(&opts, cmd, args, stdinData, settings.sort)
+	err := o.selectImages(&opts, cmd, args, stdinData)
 	if err != nil {
 		return err
 	}
@@ -101,11 +100,11 @@ func (o *rootOptions) view(
 	opts.CellW, opts.CellH = opts.CellDetector()
 
 	if opts.Protocol == kitty.ProtocolAuto {
-		opts.Protocol = kitty.DetectProtocol(fd, opts.Passthrough)
+		opts.Protocol = kitty.DetectProtocol(fd, opts.Framing)
 		opts.ProtocolFallback = opts.Protocol == kitty.ProtocolHalfblock
 	}
 
-	if opts.Protocol == kitty.ProtocolKitty && !opts.Passthrough {
+	if opts.Protocol == kitty.ProtocolKitty && opts.Framing == kitty.FramingDirect {
 		opts.LocalTransport = kitty.ProbeLocalTransport(fd)
 	}
 
@@ -113,13 +112,16 @@ func (o *rootOptions) view(
 	ctx, stop := signal.NotifyContext(cmd.Context(), unix.SIGHUP)
 	defer stop()
 
-	model := tui.NewModel(opts)
+	model := tui.NewModel(ctx, opts)
 	defer model.Close()
 
-	programOptions = append(programOptions, tea.WithContext(ctx))
+	// Signals arrive through ctx, so Bubble Tea must not race to handle them too.
+	programOptions = append(programOptions, tea.WithContext(ctx), tea.WithoutSignalHandler())
 
 	final, err := tea.NewProgram(model, programOptions...).Run()
-	if errors.Is(err, tea.ErrProgramKilled) {
+
+	closed := ctx.Err() != nil && cmd.Context().Err() == nil
+	if closed && errors.Is(err, tea.ErrProgramKilled) {
 		return nil
 	}
 
@@ -139,10 +141,9 @@ func (o *rootOptions) selectImages(
 	cmd *cobra.Command,
 	args []string,
 	stdinData []byte,
-	sortMode media.SortMode,
 ) error {
 	if stdinData != nil {
-		img, err := media.LoadBytes(tui.StdinPath, stdinData)
+		img, err := media.LoadBytes(cmd.Context(), tui.StdinPath, stdinData)
 		if err != nil {
 			return fmt.Errorf("load standard input: %w", err)
 		}
@@ -150,25 +151,35 @@ func (o *rootOptions) selectImages(
 		opts.Paths = []string{tui.StdinPath}
 		opts.Preloaded = map[string]*media.Image{tui.StdinPath: img}
 
-		return nil
+		return o.selectStart(opts, cmd)
 	}
 
 	paths, initialIndex, err := media.Discover(args, media.DiscoverOptions{
 		IncludeSiblings: !o.noGallery,
 		Recursive:       o.recursive,
-		Sort:            sortMode,
+		Sort:            o.settings.sort,
 		Reverse:         o.reverse,
 	})
 	if err != nil {
 		return fmt.Errorf("discover images: %w", err)
 	}
 
-	if cmd.Flags().Changed("index") && o.startIndex >= 0 && o.startIndex < len(paths) {
-		initialIndex = o.startIndex
-	}
-
 	opts.Paths = paths
 	opts.InitialIndex = initialIndex
+
+	return o.selectStart(opts, cmd)
+}
+
+func (o *rootOptions) selectStart(opts *tui.Options, cmd *cobra.Command) error {
+	if !cmd.Flags().Changed(indexFlag) {
+		return nil
+	}
+
+	if o.startIndex >= len(opts.Paths) {
+		return fmt.Errorf("%w: %d (found %d)", errIndexOutOfRange, o.startIndex, len(opts.Paths))
+	}
+
+	opts.InitialIndex = o.startIndex
 
 	return nil
 }

@@ -46,7 +46,7 @@ func loadPNG(t *testing.T, img image.Image) (*media.Image, []byte) {
 		t.Fatalf("encode png: %v", err)
 	}
 
-	loaded, err := media.LoadBytes("sample.png", buf.Bytes())
+	loaded, err := media.LoadBytes(t.Context(), "sample.png", buf.Bytes())
 	if err != nil {
 		t.Fatalf("load png: %v", err)
 	}
@@ -155,7 +155,7 @@ func TestTransformLabel(t *testing.T) {
 }
 
 func TestParseBackgroundRoundTrips(t *testing.T) {
-	for _, bg := range []media.Background{media.BgDark, media.BgLight, media.BgChecker} {
+	for _, bg := range []media.Background{media.BackgroundDark, media.BackgroundLight, media.BackgroundChecker} {
 		got, err := media.ParseBackground(bg.String())
 		if err != nil || got != bg {
 			t.Errorf("ParseBackground(%q) = %v, %v", bg, got, err)
@@ -178,9 +178,19 @@ func TestCompositeBackground(t *testing.T) {
 		half         color.NRGBA
 		corner, next color.NRGBA // (2,0) and (8,0), in adjacent checker squares
 	}{
-		{media.BgDark, color.NRGBA{R: 128, A: 255}, gray(0), gray(0)},
-		{media.BgLight, color.NRGBA{R: 248, G: 120, B: 120, A: 255}, gray(0xf2), gray(0xf2)},
-		{media.BgChecker, color.NRGBA{R: 229, G: 101, B: 101, A: 255}, gray(0xcc), gray(0x99)},
+		{media.BackgroundDark, color.NRGBA{R: 128, A: 255}, gray(0), gray(0)},
+		{
+			media.BackgroundLight,
+			color.NRGBA{R: 248, G: 120, B: 120, A: 255},
+			gray(0xf2),
+			gray(0xf2),
+		},
+		{
+			media.BackgroundChecker,
+			color.NRGBA{R: 229, G: 101, B: 101, A: 255},
+			gray(0xcc),
+			gray(0x99),
+		},
 	}
 
 	for _, tt := range tests {
@@ -208,7 +218,7 @@ func TestCompositeBackgroundCheckerCoversEveryPixel(t *testing.T) {
 	for _, size := range []image.Point{{X: 1, Y: 1}, {X: 7, Y: 9}, {X: 16, Y: 8}, {X: 17, Y: 25}} {
 		out := media.CompositeBackground(
 			image.NewNRGBA(image.Rectangle{Max: size}),
-			media.BgChecker,
+			media.BackgroundChecker,
 		)
 
 		for y := range size.Y {
@@ -248,11 +258,17 @@ func TestRenderKeepsOriginalPNGOnlyWhenNothingChanges(t *testing.T) {
 		bg       media.Background
 		want     bool
 	}{
-		"opaque dark":    {opaqueImg, opaquePNG, media.Transform{}, media.BgDark, true},
-		"opaque light":   {opaqueImg, opaquePNG, media.Transform{}, media.BgLight, true},
-		"alpha dark":     {alphaImg, alphaPNG, media.Transform{}, media.BgDark, true},
-		"alpha light":    {alphaImg, alphaPNG, media.Transform{}, media.BgLight, false},
-		"opaque rotated": {opaqueImg, opaquePNG, media.Transform{Rotate: 90}, media.BgDark, false},
+		"opaque dark":  {opaqueImg, opaquePNG, media.Transform{}, media.BackgroundDark, true},
+		"opaque light": {opaqueImg, opaquePNG, media.Transform{}, media.BackgroundLight, true},
+		"alpha dark":   {alphaImg, alphaPNG, media.Transform{}, media.BackgroundDark, true},
+		"alpha light":  {alphaImg, alphaPNG, media.Transform{}, media.BackgroundLight, false},
+		"opaque rotated": {
+			opaqueImg,
+			opaquePNG,
+			media.Transform{Rotate: 90},
+			media.BackgroundDark,
+			false,
+		},
 	}
 
 	for name, tt := range tests {
@@ -275,7 +291,7 @@ func TestRenderTransformsAndFlattens(t *testing.T) {
 
 	img, _ := loadPNG(t, src)
 
-	rendered, data, err := img.Render(0, media.Transform{Rotate: 90}, media.BgLight)
+	rendered, data, err := img.Render(0, media.Transform{Rotate: 90}, media.BackgroundLight)
 	if err != nil {
 		t.Fatalf("render: %v", err)
 	}
@@ -288,13 +304,13 @@ func TestRenderTransformsAndFlattens(t *testing.T) {
 	}
 	requirePixels(t, rendered, want)
 	requirePixels(t, decodePNG(t, data), want)
-	requirePixels(t, img.RenderImage(0, media.Transform{Rotate: 90}, media.BgLight), want)
+	requirePixels(t, img.RenderImage(0, media.Transform{Rotate: 90}, media.BackgroundLight), want)
 }
 
 func TestRenderAnimatedFramesConcurrently(t *testing.T) {
 	rect := image.Rect(0, 0, 1, 1)
 
-	img, err := media.LoadBytes("anim.gif", encodeGIF(t, &gif.GIF{
+	img, err := media.LoadBytes(t.Context(), "anim.gif", encodeGIF(t, &gif.GIF{
 		Image: []*image.Paletted{gifFrame(rect, redPx), gifFrame(rect, bluePx)},
 		Delay: []int{1, 1},
 	}))
@@ -305,7 +321,7 @@ func TestRenderAnimatedFramesConcurrently(t *testing.T) {
 	var wg sync.WaitGroup
 	for i := range 8 {
 		wg.Go(func() {
-			_, data, err := img.Render(i, media.Transform{}, media.BgDark)
+			_, data, err := img.Render(i, media.Transform{}, media.BackgroundDark)
 			if err != nil {
 				t.Errorf("render frame %d: %v", i, err)
 
@@ -333,7 +349,7 @@ func TestRenderEncodesStillOnceUnderConcurrentUse(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "photo.jpg")
 	writeJPEG(t, path, 40, 30)
 
-	img, err := media.Load(path)
+	img, err := media.Load(t.Context(), path)
 	if err != nil {
 		t.Fatalf("load jpeg: %v", err)
 	}
@@ -343,7 +359,7 @@ func TestRenderEncodesStillOnceUnderConcurrentUse(t *testing.T) {
 	var wg sync.WaitGroup
 	for i := range encoded {
 		wg.Go(func() {
-			bg := []media.Background{media.BgDark, media.BgLight}[i%2]
+			bg := []media.Background{media.BackgroundDark, media.BackgroundLight}[i%2]
 
 			_, data, err := img.Render(0, media.Transform{}, bg)
 			if err != nil {
@@ -375,7 +391,7 @@ func TestRenderKeepsTransparencyOfTranscodedStill(t *testing.T) {
 	frame := gifFrame(image.Rect(0, 0, 2, 1), redPx)
 	frame.Set(0, 0, clearPx)
 
-	img, err := media.LoadBytes("still.gif", encodeGIF(t, &gif.GIF{
+	img, err := media.LoadBytes(t.Context(), "still.gif", encodeGIF(t, &gif.GIF{
 		Image: []*image.Paletted{frame},
 		Delay: []int{0},
 	}))
@@ -406,12 +422,12 @@ func TestRenderReusesPNGWhoseAlphaChannelIsOpaque(t *testing.T) {
 		pngChunk("IEND", nil),
 	)
 
-	img, err := media.LoadBytes("opaque.png", data)
+	img, err := media.LoadBytes(t.Context(), "opaque.png", data)
 	if err != nil {
 		t.Fatalf("load: %v", err)
 	}
 
-	_, got, err := img.Render(0, media.Transform{}, media.BgLight)
+	_, got, err := img.Render(0, media.Transform{}, media.BackgroundLight)
 	if err != nil {
 		t.Fatalf("render: %v", err)
 	}
@@ -429,12 +445,12 @@ func TestRenderReportsCorruptPixelsFoundLate(t *testing.T) {
 		pngChunk("IEND", nil),
 	)
 
-	img, err := media.LoadBytes("corrupt.png", data)
+	img, err := media.LoadBytes(t.Context(), "corrupt.png", data)
 	if err != nil {
 		t.Fatalf("load: %v", err)
 	}
 
-	if _, _, err := img.Render(0, media.Transform{Rotate: 90}, media.BgDark); err == nil {
+	if _, _, err := img.Render(0, media.Transform{Rotate: 90}, media.BackgroundDark); err == nil {
 		t.Fatal("expected render error")
 	}
 
@@ -455,7 +471,7 @@ func TestStaticPNGDecodesOnceUnderConcurrentUse(t *testing.T) {
 		wg.Go(func() {
 			frames[i] = img.FrameImage(i)
 
-			_, data, err := img.Render(0, media.Transform{}, media.BgDark)
+			_, data, err := img.Render(0, media.Transform{}, media.BackgroundDark)
 			if err != nil || !bytes.Equal(data, original) {
 				t.Errorf("untransformed render changed the PNG: %v", err)
 			}
@@ -463,7 +479,7 @@ func TestStaticPNGDecodesOnceUnderConcurrentUse(t *testing.T) {
 			if _, _, err := img.Render(
 				0,
 				media.Transform{FlipH: true},
-				media.BgChecker,
+				media.BackgroundChecker,
 			); err != nil {
 				t.Errorf("render: %v", err)
 			}

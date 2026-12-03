@@ -81,7 +81,7 @@ func (v *viewer) placeSequence() string {
 		return ""
 	}
 
-	return kitty.Place(v.activeID, placementID, v.offsetPlacement(), v.passthrough)
+	return kitty.Place(v.activeID, placementID, v.offsetPlacement(), v.framing)
 }
 
 func (v *viewer) offsetPlacement() viewport.Placement {
@@ -93,12 +93,12 @@ func (v *viewer) offsetPlacement() viewport.Placement {
 }
 
 func (v *viewer) hidePlacement() tea.Cmd {
-	return rawCmd(kitty.DeletePlacement(v.activeID, placementID, v.passthrough))
+	return rawCmd(kitty.DeletePlacement(v.activeID, placementID, v.framing))
 }
 
 // clearCanvas removes the previous image when the current one has none to show.
 func (v *viewer) clearCanvas() tea.Cmd {
-	seq := kitty.DeletePlacement(v.activeID, placementID, v.passthrough)
+	seq := kitty.DeletePlacement(v.activeID, placementID, v.framing)
 	v.activeID = 0
 
 	return rawCmd(seq + v.evictUploads())
@@ -139,7 +139,7 @@ func (v *viewer) showFrame() tea.Cmd {
 	seq.WriteString(v.placeSequence())
 
 	if previous != v.activeID {
-		seq.WriteString(kitty.DeletePlacement(previous, placementID, v.passthrough))
+		seq.WriteString(kitty.DeletePlacement(previous, placementID, v.framing))
 	}
 
 	seq.WriteString(v.evictUploads())
@@ -238,7 +238,7 @@ func (v *viewer) deleteUpload(key uploadKey) string {
 		v.activeID = 0
 	}
 
-	return kitty.DeleteImage(upload.id, v.passthrough)
+	return kitty.DeleteImage(upload.id, v.framing)
 }
 
 func rawCmd(seq string) tea.Cmd {

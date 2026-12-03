@@ -33,6 +33,15 @@ const (
 	lastChunk    = "m=0;"
 )
 
+const (
+	FramingDirect          Framing = iota // default: emit APC/OSC directly
+	FramingTmuxPassthrough                // wrap inside DCS tmux passthrough
+)
+
+// Framing selects how Kitty escape sequences are framed on the wire.
+// FramingDirect is the default zero value.
+type Framing int
+
 // DetectCellPixels queries the terminal pixel dimensions via TIOCGWINSZ and
 // returns the pixel width and height of a single character cell.
 func DetectCellPixels(fd int) (int, int) {
@@ -50,37 +59,36 @@ func DetectCellPixels(fd int) (int, int) {
 	return cw, ch
 }
 
-// ShouldPassthrough reports whether Kitty escape sequences need DCS tmux
-// passthrough wrapping. Inside a tmux server compiled with native image support
-// (#{image_support} == 1), direct APC sequences are preferred so tmux handles
-// clipping, popups, and GPU-crop reuse.
-func ShouldPassthrough() bool {
+// DetectFraming reports how Kitty escape sequences must be framed. Inside a tmux
+// server compiled with native image support (#{image_support} == 1), direct APC
+// sequences are preferred so tmux handles clipping, popups, and GPU-crop reuse.
+func DetectFraming(ctx context.Context) Framing {
 	if os.Getenv("TMUX") == "" {
-		return false
+		return FramingDirect
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), tmuxQueryLimit)
+	queryCtx, cancel := context.WithTimeout(ctx, tmuxQueryLimit)
 	defer cancel()
 
-	out, err := exec.CommandContext(ctx, "tmux", "display-message", "-p", "#{image_support}").
+	out, err := exec.CommandContext(queryCtx, "tmux", "display-message", "-p", "#{image_support}").
 		Output()
-	if err != nil {
-		return true
+	if err == nil && strings.TrimSpace(string(out)) == "1" {
+		return FramingDirect
 	}
 
-	return strings.TrimSpace(string(out)) != "1"
+	return FramingTmuxPassthrough
 }
 
 // UploadPNG encodes a PNG payload into chunked Kitty graphics transmit
 // sequences (a=t, f=100) without displaying it yet.
-func UploadPNG(id uint32, pngData []byte, passthrough bool) string {
+func UploadPNG(id uint32, pngData []byte, framing Framing) string {
 	if id == 0 || len(pngData) == 0 {
 		return ""
 	}
 
 	// Base64 never contains ESC, so only the fixed framing needs tmux escaping.
 	start, end := apcStart, apcEnd
-	if passthrough {
+	if framing == FramingTmuxPassthrough {
 		start, end = tmuxAPCStart, tmuxAPCEnd
 	}
 
@@ -124,7 +132,7 @@ func UploadPNG(id uint32, pngData []byte, passthrough bool) string {
 // Place displays a previously uploaded image ID using a source pixel crop
 // stretched to the given cell box, wrapped in synchronized output and cursor
 // save/restore so Bubble Tea's cursor position is untouched.
-func Place(id, placementID uint32, p viewport.Placement, passthrough bool) string {
+func Place(id uint32, placementID uint32, p viewport.Placement, framing Framing) string {
 	if id == 0 || placementID == 0 || p.DstCols <= 0 || p.DstRows <= 0 || p.SrcW <= 0 ||
 		p.SrcH <= 0 {
 		return ""
@@ -139,43 +147,43 @@ func Place(id, placementID uint32, p viewport.Placement, passthrough bool) strin
 		"\x1b[?2026h\x1b7\x1b[%d;%dH%s\x1b8\x1b[?2026l",
 		p.DstRow+1,
 		p.DstCol+1,
-		wrap(apc, passthrough),
+		wrap(apc, framing),
 	)
 }
 
-func DeletePlacement(id, placementID uint32, passthrough bool) string {
+func DeletePlacement(id uint32, placementID uint32, framing Framing) string {
 	if id == 0 || placementID == 0 {
 		return ""
 	}
 
 	apc := fmt.Sprintf("\x1b_Ga=d,d=i,i=%d,p=%d,q=2\x1b\\", id, placementID)
 
-	return wrap(apc, passthrough)
+	return wrap(apc, framing)
 }
 
-func DeleteImage(id uint32, passthrough bool) string {
+func DeleteImage(id uint32, framing Framing) string {
 	if id == 0 {
 		return ""
 	}
 
 	apc := fmt.Sprintf("\x1b_Ga=d,d=I,i=%d,q=2\x1b\\", id)
 
-	return wrap(apc, passthrough)
+	return wrap(apc, framing)
 }
 
-func DeleteAll(passthrough bool) string {
-	return wrap("\x1b_Ga=d,d=A,q=2\x1b\\", passthrough)
+func DeleteAll(framing Framing) string {
+	return wrap("\x1b_Ga=d,d=A,q=2\x1b\\", framing)
 }
 
-func CopyTextOSC52(text string, passthrough bool) string {
+func CopyTextOSC52(text string, framing Framing) string {
 	encoded := base64.StdEncoding.EncodeToString([]byte(text))
 	osc := fmt.Sprintf("\x1b]52;c;%s\x1b\\", encoded)
 
-	return wrap(osc, passthrough)
+	return wrap(osc, framing)
 }
 
-func wrap(seq string, passthrough bool) string {
-	if !passthrough {
+func wrap(seq string, framing Framing) string {
+	if framing != FramingTmuxPassthrough {
 		return seq
 	}
 

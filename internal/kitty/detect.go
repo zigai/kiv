@@ -12,7 +12,7 @@ import (
 )
 
 const (
-	ProtocolAuto Protocol = iota
+	ProtocolAuto Protocol = iota // default zero value: detect the protocol
 	ProtocolKitty
 	ProtocolHalfblock
 )
@@ -60,14 +60,14 @@ func ParseProtocol(s string) (Protocol, error) {
 // DetectProtocol probes the terminal on fd for Kitty graphics support. It
 // consumes pending input on fd, so call it before anything else reads the
 // terminal. It never returns ProtocolAuto.
-func DetectProtocol(fd int, passthrough bool) Protocol {
-	// Without passthrough, ShouldPassthrough has established that tmux itself
+func DetectProtocol(fd int, framing Framing) Protocol {
+	// Inside tmux, DetectFraming picks direct framing only when tmux itself
 	// handles Kitty images.
-	if os.Getenv("TMUX") != "" && !passthrough {
+	if os.Getenv("TMUX") != "" && framing == FramingDirect {
 		return ProtocolKitty
 	}
 
-	return ParseProtocolResponse(queryTerminal(fd, wrap(graphicsQuery, passthrough), passthrough))
+	return ParseProtocolResponse(queryTerminal(fd, wrap(graphicsQuery, framing), framing))
 }
 
 func ParseProtocolResponse(resp []byte) Protocol {
@@ -78,7 +78,7 @@ func ParseProtocolResponse(resp []byte) Protocol {
 	return ProtocolHalfblock
 }
 
-func queryTerminal(fd int, query string, passthrough bool) []byte {
+func queryTerminal(fd int, query string, framing Framing) []byte {
 	original, err := unix.IoctlGetTermios(fd, ioctlGetTermios)
 	if err != nil {
 		return nil
@@ -102,16 +102,16 @@ func queryTerminal(fd int, query string, passthrough bool) []byte {
 		return nil
 	}
 
-	return readProbeResponse(fd, passthrough)
+	return readProbeResponse(fd, framing)
 }
 
-func readProbeResponse(fd int, passthrough bool) []byte {
+func readProbeResponse(fd int, framing Framing) []byte {
 	var resp []byte
 
 	buf := make([]byte, probeReadBytes)
 	deadline := time.Now().Add(probeTimeout)
 
-	for !probeComplete(resp, passthrough) && waitReadable(fd, deadline) {
+	for !probeComplete(resp, framing) && waitReadable(fd, deadline) {
 		n, err := unix.Read(fd, buf)
 		if errors.Is(err, unix.EINTR) || errors.Is(err, unix.EAGAIN) {
 			continue
@@ -127,13 +127,13 @@ func readProbeResponse(fd int, passthrough bool) []byte {
 	return resp
 }
 
-func probeComplete(resp []byte, passthrough bool) bool {
+func probeComplete(resp []byte, framing Framing) bool {
 	if !deviceAttrReply.Match(resp) {
 		return false
 	}
 
 	// tmux answers DA1 itself, ahead of the outer terminal's graphics reply.
-	return !passthrough || graphicsReply.Match(resp)
+	return framing != FramingTmuxPassthrough || graphicsReply.Match(resp)
 }
 
 func waitReadable(fd int, deadline time.Time) bool {

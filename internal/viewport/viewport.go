@@ -15,7 +15,7 @@ const (
 type FitMode int
 
 const (
-	FitContain FitMode = iota // entire image within the canvas
+	FitContain FitMode = iota // default: fit entire image within the canvas
 	FitWidth                  // image width matches the canvas; tall images scroll vertically
 	FitHeight                 // image height matches the canvas; wide images scroll horizontally
 	FitNone                   // manual zoom or 1:1 native
@@ -62,7 +62,6 @@ type State struct {
 	CenterX    float64 // source pixel X at canvas center
 	CenterY    float64 // source pixel Y at canvas center
 	FitMode    FitMode
-	Fitted     bool // always FitMode == FitContain
 }
 
 func New(imageW, imageH, canvasCols, canvasRows, cellW, cellH int) State {
@@ -114,7 +113,7 @@ func (s *State) Resize(canvasCols, canvasRows, cellW, cellH int) {
 	s.Clamp()
 }
 
-func (s State) FitScale() float64 {
+func (s *State) FitScale() float64 {
 	if s.ImageW <= 0 || s.ImageH <= 0 || s.CanvasCols <= 0 || s.CanvasRows <= 0 {
 		return 1.0
 	}
@@ -126,12 +125,12 @@ func (s State) FitScale() float64 {
 }
 
 // FitWidthScale returns the scale at which the image width fills the canvas.
-func (s State) FitWidthScale() float64 {
+func (s *State) FitWidthScale() float64 {
 	return axisFitScale(s.CanvasCols*s.CellW, s.ImageW)
 }
 
 // FitHeightScale returns the scale at which the image height fills the canvas.
-func (s State) FitHeightScale() float64 {
+func (s *State) FitHeightScale() float64 {
 	return axisFitScale(s.CanvasRows*s.CellH, s.ImageH)
 }
 
@@ -139,7 +138,7 @@ func (s *State) Fit() {
 	s.Scale = s.FitScale()
 	s.CenterX = float64(s.ImageW) / 2.0
 	s.CenterY = float64(s.ImageH) / 2.0
-	s.setFitMode(FitContain)
+	s.FitMode = FitContain
 	s.Clamp()
 }
 
@@ -148,7 +147,7 @@ func (s *State) FitWidth() {
 	s.Scale = s.FitWidthScale()
 	s.CenterX = float64(s.ImageW) / 2.0
 	s.CenterY = 0
-	s.setFitMode(FitWidth)
+	s.FitMode = FitWidth
 	s.Clamp()
 }
 
@@ -157,13 +156,13 @@ func (s *State) FitHeight() {
 	s.Scale = s.FitHeightScale()
 	s.CenterX = 0
 	s.CenterY = float64(s.ImageH) / 2.0
-	s.setFitMode(FitHeight)
+	s.FitMode = FitHeight
 	s.Clamp()
 }
 
 func (s *State) SetNative() {
 	s.Scale = 1.0
-	s.setFitMode(FitNone)
+	s.FitMode = FitNone
 	s.Clamp()
 }
 
@@ -220,9 +219,9 @@ func (s *State) ZoomBy(factor float64, cursorCol, cursorRow int) {
 	s.CenterY = anchorY - dyDisp/newScale
 
 	if math.Abs(s.Scale-fit) <= fit*0.005 {
-		s.setFitMode(FitContain)
+		s.FitMode = FitContain
 	} else {
-		s.setFitMode(FitNone)
+		s.FitMode = FitNone
 	}
 
 	s.Clamp()
@@ -245,7 +244,7 @@ func (s *State) PanCells(dCols, dRows float64) {
 }
 
 // CanPan reports whether the scaled image overflows the canvas on either axis.
-func (s State) CanPan() bool {
+func (s *State) CanPan() bool {
 	if s.ImageW <= 0 || s.ImageH <= 0 || s.CanvasCols <= 0 || s.CanvasRows <= 0 {
 		return false
 	}
@@ -258,7 +257,7 @@ func (s State) CanPan() bool {
 }
 
 // ZoomPercent returns the zoom percentage relative to native 1:1 pixels.
-func (s State) ZoomPercent() int {
+func (s *State) ZoomPercent() int {
 	return int(math.Round(s.Scale * 100.0))
 }
 
@@ -286,7 +285,7 @@ func (s *State) SyncFrom(other State) {
 
 	s.CenterX = (other.CenterX / float64(other.ImageW)) * float64(s.ImageW)
 	s.CenterY = (other.CenterY / float64(other.ImageH)) * float64(s.ImageH)
-	s.setFitMode(other.FitMode)
+	s.FitMode = other.FitMode
 	s.Clamp()
 }
 
@@ -337,7 +336,7 @@ func (s *State) Clamp() {
 // Destination cells are matched closely to the cropped source aspect ratio so
 // both direct Kitty terminals and tmux's GPU-crop fast path render without
 // padding or distortion.
-func (s State) Placement() Placement {
+func (s *State) Placement() Placement {
 	if s.ImageW <= 0 || s.ImageH <= 0 || s.CanvasCols <= 0 || s.CanvasRows <= 0 || s.Scale <= 0 {
 		return Placement{}
 	}
@@ -418,12 +417,11 @@ func (s State) Placement() Placement {
 	}
 }
 
-func (s *State) setFitMode(mode FitMode) {
-	s.FitMode = mode
-	s.Fitted = mode == FitContain
+func (s *State) IsFitted() bool {
+	return s.FitMode == FitContain
 }
 
-func (s State) relativeScale(other State) float64 {
+func (s *State) relativeScale(other State) float64 {
 	otherFit := other.FitScale()
 	myFit := s.FitScale()
 

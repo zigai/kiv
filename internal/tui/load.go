@@ -66,7 +66,7 @@ func (v *viewer) startLoad(path string, prefetch bool) tea.Cmd {
 		v.prefetches++
 	}
 
-	seq, loader := v.loadSeq, v.loader
+	ctx, seq, loader := v.ctx, v.loadSeq, v.loader
 	preloaded, isPreloaded := v.preloaded[path]
 	needsPixels := v.protocol == kitty.ProtocolHalfblock
 	v.inFlight[path] = seq
@@ -74,7 +74,7 @@ func (v *viewer) startLoad(path string, prefetch bool) tea.Cmd {
 	return func() tea.Msg {
 		img, err := preloaded, error(nil)
 		if !isPreloaded {
-			img, err = loader(path)
+			img, err = loader(ctx, path)
 		}
 
 		// Half-block views draw from decoded pixels, which PNGs decode on first use.

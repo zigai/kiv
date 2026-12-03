@@ -2,6 +2,7 @@ package media
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"image"
@@ -32,7 +33,7 @@ func (p *probeReader) ReadAt(buf []byte, offset int64) (int, error) {
 	return p.file.ReadAt(buf, offset) //nolint:wrapcheck // callers compare with io.EOF
 }
 
-func probeDimensions(path string) (int, int, error) {
+func probeDimensions(ctx context.Context, path string) (int, int, error) {
 	info, err := os.Stat(path)
 	// Reading a pipe here would leave nothing for the whole-file path.
 	if err != nil || !info.Mode().IsRegular() || info.Size() <= headerProbeSize {
@@ -53,7 +54,7 @@ func probeDimensions(path string) (int, int, error) {
 	}
 
 	if format := isoBMFFFormat(head); format != "" {
-		return isoBMFFDimensions(source{file: path, data: nil, format: format})
+		return isoBMFFDimensions(ctx, source{file: path, data: nil, format: format})
 	}
 
 	switch {

@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -22,19 +23,16 @@ var (
 
 // readStdinImage returns the image data on standard input, or nil when the
 // arguments and the kind of input do not call for reading it.
-func readStdinImage(in io.Reader, args []string) ([]byte, error) {
+func readStdinImage(ctx context.Context, in io.Reader, args []string) ([]byte, error) {
 	explicit := slices.Contains(args, stdinArg)
 
-	switch {
-	case explicit && len(args) > 1:
-		return nil, errStdinMixed
-	case !explicit && (len(args) > 0 || isCharDevice(in)):
+	if !explicit && (len(args) > 0 || isCharDevice(in)) {
 		return nil, nil
 	}
 
-	data, err := io.ReadAll(io.LimitReader(in, maxStdinBytes+1))
+	data, err := readAll(ctx, io.LimitReader(in, maxStdinBytes+1))
 	if err != nil {
-		return nil, fmt.Errorf("read standard input: %w", err)
+		return nil, err
 	}
 
 	switch {
@@ -47,6 +45,35 @@ func readStdinImage(in io.Reader, args []string) ([]byte, error) {
 	default:
 		return nil, nil
 	}
+}
+
+func readAll(ctx context.Context, in io.Reader) ([]byte, error) {
+	var (
+		data []byte
+		err  error
+	)
+
+	done := make(chan struct{})
+
+	// A blocked read cannot be interrupted, so after a signal it is left behind for
+	// the exiting process to end.
+	go func() {
+		defer close(done)
+
+		data, err = io.ReadAll(in)
+	}()
+
+	select {
+	case <-ctx.Done():
+		return nil, fmt.Errorf("read standard input: %w", ctx.Err())
+	case <-done:
+	}
+
+	if err != nil {
+		return nil, fmt.Errorf("read standard input: %w", err)
+	}
+
+	return data, nil
 }
 
 func isCharDevice(in io.Reader) bool {

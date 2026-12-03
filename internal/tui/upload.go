@@ -36,7 +36,7 @@ type frameUploadedMsg struct {
 
 // frameEncoder prepares uploads away from the UI goroutine.
 type frameEncoder struct {
-	passthrough    bool
+	framing        kitty.Framing
 	localTransport bool
 	shared         *sharedPixels
 }
@@ -62,13 +62,13 @@ func (e frameEncoder) encode(target renderTarget, id uint32) (frameUpload, error
 		return frameUpload{}, fmt.Errorf("prepare upload: %w", err)
 	}
 
-	return frameUpload{seq: kitty.UploadPNG(id, pngBytes, e.passthrough)}, nil
+	return frameUpload{seq: kitty.UploadPNG(id, pngBytes, e.framing)}, nil
 }
 
 // readablePNG returns the path of a file that the terminal can read to show
 // exactly what img would render for key.
 func readablePNG(img *media.Image, key uploadKey) (string, bool) {
-	untouched := key.transform.IsIdentity() && (key.bg == media.BgDark || !img.HasAlpha)
+	untouched := key.transform.IsIdentity() && (key.bg == media.BackgroundDark || !img.HasAlpha)
 	if !untouched || img.IsAnimated() || img.Format != "PNG" ||
 		img.EXIF.Orientation > 1 || key.path == StdinPath {
 		return "", false

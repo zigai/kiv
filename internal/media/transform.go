@@ -11,9 +11,9 @@ import (
 )
 
 const (
-	BgDark Background = iota
-	BgLight
-	BgChecker
+	BackgroundDark Background = iota // default: black backdrop
+	BackgroundLight
+	BackgroundChecker
 )
 
 const (
@@ -48,23 +48,27 @@ type Transform struct {
 func ParseBackground(s string) (Background, error) {
 	switch strings.ToLower(s) {
 	case "dark":
-		return BgDark, nil
+		return BackgroundDark, nil
 	case "light":
-		return BgLight, nil
+		return BackgroundLight, nil
 	case "checker":
-		return BgChecker, nil
+		return BackgroundChecker, nil
 	default:
-		return BgDark, fmt.Errorf("%w %q: want dark, light, or checker", ErrInvalidBackground, s)
+		return BackgroundDark, fmt.Errorf(
+			"%w %q: want dark, light, or checker",
+			ErrInvalidBackground,
+			s,
+		)
 	}
 }
 
 func (b Background) String() string {
 	switch b {
-	case BgDark:
+	case BackgroundDark:
 		return "dark"
-	case BgLight:
+	case BackgroundLight:
 		return "light"
-	case BgChecker:
+	case BackgroundChecker:
 		return "checker"
 	default:
 		return fmt.Sprintf("Background(%d)", int(b))
@@ -199,7 +203,7 @@ func CompositeBackground(src image.Image, bg Background) image.Image {
 	out := image.NewRGBA(image.Rect(0, 0, bounds.Dx(), bounds.Dy()))
 
 	switch bg {
-	case BgLight:
+	case BackgroundLight:
 		draw.Draw(
 			out,
 			out.Rect,
@@ -207,9 +211,9 @@ func CompositeBackground(src image.Image, bg Background) image.Image {
 			image.Pt(0, 0),
 			draw.Src,
 		)
-	case BgChecker:
+	case BackgroundChecker:
 		fillChecker(out)
-	case BgDark:
+	case BackgroundDark:
 		draw.Draw(
 			out,
 			out.Rect,
@@ -243,7 +247,7 @@ func (img *Image) RenderImage(frameIdx int, tr Transform, bg Background) image.I
 }
 
 func (img *Image) render(frameIdx int, tr Transform, bg Background) (image.Image, []byte, error) {
-	untouched := tr.IsIdentity() && (bg == BgDark || !img.HasAlpha)
+	untouched := tr.IsIdentity() && (bg == BackgroundDark || !img.HasAlpha)
 
 	if untouched && !img.IsAnimated() {
 		pngBytes, err := img.stillPNG()

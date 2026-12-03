@@ -289,7 +289,7 @@ func (v *viewer) imageParts() []string {
 	}
 
 	zoomStyle := v.styles.bright
-	if v.vp.Fitted {
+	if v.vp.IsFitted() {
 		zoomStyle = v.styles.dim
 	}
 

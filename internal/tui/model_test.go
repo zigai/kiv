@@ -2,6 +2,7 @@ package tui_test
 
 import (
 	"bytes"
+	"context"
 	"encoding/base64"
 	"errors"
 	"fmt"
@@ -55,12 +56,14 @@ type session struct {
 	quit  bool
 }
 
-func newSession(opts tui.Options) *session {
+func newSession(t *testing.T, opts tui.Options) *session {
+	t.Helper()
+
 	if opts.CellW == 0 {
 		opts.CellW, opts.CellH = 10, 20
 	}
 
-	return &session{model: tui.NewModel(opts), inbox: make(chan tea.Msg, 4096)}
+	return &session{model: tui.NewModel(t.Context(), opts), inbox: make(chan tea.Msg, 4096)}
 }
 
 func newBubbleSession(t *testing.T, opts tui.Options) *session {
@@ -69,7 +72,7 @@ func newBubbleSession(t *testing.T, opts tui.Options) *session {
 	// A bubble may not end while timers started by the model are pending.
 	t.Cleanup(func() { time.Sleep(time.Minute) })
 
-	return newSession(opts)
+	return newSession(t, opts)
 }
 
 func (s *session) run(cmd tea.Cmd) {
@@ -194,8 +197,10 @@ func keyPress(key string) tea.KeyPressMsg {
 		"end":       {Code: tea.KeyEnd},
 		"delete":    {Code: tea.KeyDelete},
 		"backspace": {Code: tea.KeyBackspace},
+		"ctrl+d":    {Code: 'd', Mod: tea.ModCtrl},
 		"ctrl+r":    {Code: 'r', Mod: tea.ModCtrl},
 		"ctrl+u":    {Code: 'u', Mod: tea.ModCtrl},
+		"ctrl+w":    {Code: 'w', Mod: tea.ModCtrl},
 	}
 	if k, ok := special[key]; ok {
 		return tea.KeyPressMsg(k)
@@ -204,8 +209,10 @@ func keyPress(key string) tea.KeyPressMsg {
 	return tea.KeyPressMsg{Code: []rune(key)[0], Text: key}
 }
 
-func fakeLoader(dims map[string][2]int) func(string) (*media.Image, error) {
-	return func(path string) (*media.Image, error) {
+func fakeLoader(
+	dims map[string][2]int,
+) func(context.Context, string) (*media.Image, error) {
+	return func(_ context.Context, path string) (*media.Image, error) {
 		d := dims[path]
 
 		return &media.Image{
@@ -276,8 +283,10 @@ func gifData(t *testing.T, frames int, loopCount int) []byte {
 
 func bytesOptions(files map[string][]byte, paths ...string) tui.Options {
 	return tui.Options{
-		Paths:  paths,
-		Loader: func(path string) (*media.Image, error) { return media.LoadBytes(path, files[path]) },
+		Paths: paths,
+		Loader: func(ctx context.Context, path string) (*media.Image, error) {
+			return media.LoadBytes(ctx, path, files[path])
+		},
 	}
 }
 
@@ -342,7 +351,7 @@ func (p slowPixels) Opaque() bool { return false }
 func slowOptions(t *testing.T, wait func()) tui.Options {
 	t.Helper()
 
-	img, err := media.LoadBytes("wide.png", pngData(t, 60, 30, color.Transparent))
+	img, err := media.LoadBytes(t.Context(), "wide.png", pngData(t, 60, 30, color.Transparent))
 	if err != nil {
 		t.Fatalf("load: %v", err)
 	}
@@ -355,7 +364,7 @@ func slowOptions(t *testing.T, wait func()) tui.Options {
 
 	return tui.Options{
 		Paths:  []string{"wide.png"},
-		Loader: func(string) (*media.Image, error) { return slow, nil },
+		Loader: func(context.Context, string) (*media.Image, error) { return slow, nil },
 	}
 }
 
@@ -457,12 +466,12 @@ func TestReloadDropsRenderOfOldImage(t *testing.T) {
 		opts := slowOptions(t, func() { <-gate })
 		slow := opts.Loader
 		reloaded := false
-		opts.Loader = func(path string) (*media.Image, error) {
+		opts.Loader = func(ctx context.Context, path string) (*media.Image, error) {
 			if reloaded {
-				return media.LoadBytes(path, pngData(t, 60, 30, color.White))
+				return media.LoadBytes(ctx, path, pngData(t, 60, 30, color.White))
 			}
 
-			return slow(path)
+			return slow(ctx, path)
 		}
 		s := newBubbleSession(t, opts)
 		s.resize(80, 30)
@@ -482,7 +491,7 @@ func TestReloadDropsRenderOfOldImage(t *testing.T) {
 
 func TestAnimationSlowerThanItsDelayStillAdvances(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		img, err := media.LoadBytes("anim.gif", gifData(t, 4, 0))
+		img, err := media.LoadBytes(t.Context(), "anim.gif", gifData(t, 4, 0))
 		if err != nil {
 			t.Fatalf("load: %v", err)
 		}
@@ -496,7 +505,7 @@ func TestAnimationSlowerThanItsDelayStillAdvances(t *testing.T) {
 
 		s := newBubbleSession(t, tui.Options{
 			Paths:  []string{"anim.gif"},
-			Loader: func(string) (*media.Image, error) { return img, nil },
+			Loader: func(context.Context, string) (*media.Image, error) { return img, nil },
 		})
 		s.resize(80, 30)
 
@@ -519,7 +528,7 @@ func TestAnimationLookaheadIsDroppedOnNavigation(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		gate := make(chan struct{})
 
-		img, err := media.LoadBytes("anim.gif", gifData(t, 3, 0))
+		img, err := media.LoadBytes(t.Context(), "anim.gif", gifData(t, 3, 0))
 		if err != nil {
 			t.Fatalf("load: %v", err)
 		}
@@ -670,7 +679,7 @@ func TestHalfblockDecodesPixelsWhileLoading(t *testing.T) {
 	for _, preload := range []bool{false, true} {
 		t.Run(fmt.Sprintf("preloaded=%t", preload), func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
-				img, err := media.LoadBytes("a.png", data)
+				img, err := media.LoadBytes(t.Context(), "a.png", data)
 				if err != nil {
 					t.Fatalf("load: %v", err)
 				}
@@ -678,7 +687,7 @@ func TestHalfblockDecodesPixelsWhileLoading(t *testing.T) {
 				opts := tui.Options{
 					Paths:    []string{"a.png"},
 					Protocol: kitty.ProtocolHalfblock,
-					Loader:   func(string) (*media.Image, error) { return img, nil },
+					Loader:   func(context.Context, string) (*media.Image, error) { return img, nil },
 				}
 				if preload {
 					opts.Preloaded = map[string]*media.Image{"a.png": img}
@@ -818,12 +827,12 @@ func TestLoadingIsAsyncAndPrefetchesNeighbors(t *testing.T) {
 		opts := galleryOptions(5)
 		load := opts.Loader
 		loads := make(chan string, 64)
-		opts.Loader = func(path string) (*media.Image, error) {
+		opts.Loader = func(ctx context.Context, path string) (*media.Image, error) {
 			loads <- filepath.Base(path)
 
 			time.Sleep(time.Second)
 
-			return load(path)
+			return load(ctx, path)
 		}
 		s := newBubbleSession(t, opts)
 
@@ -869,7 +878,7 @@ func TestHeldNavigationKeyBoundsConcurrentLoads(t *testing.T) {
 		opts := galleryOptions(40)
 		load := opts.Loader
 		slots := make(chan struct{}, 4)
-		opts.Loader = func(path string) (*media.Image, error) {
+		opts.Loader = func(ctx context.Context, path string) (*media.Image, error) {
 			select {
 			case slots <- struct{}{}:
 			default:
@@ -879,7 +888,7 @@ func TestHeldNavigationKeyBoundsConcurrentLoads(t *testing.T) {
 			time.Sleep(time.Second)
 			<-slots
 
-			return load(path)
+			return load(ctx, path)
 		}
 		s := newBubbleSession(t, opts)
 		s.resize(80, 30)
@@ -901,12 +910,12 @@ func TestLoadErrorIsShownAndRecoverable(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		opts := galleryOptions(2)
 		load, broken := opts.Loader, true
-		opts.Loader = func(path string) (*media.Image, error) {
+		opts.Loader = func(ctx context.Context, path string) (*media.Image, error) {
 			if broken && path == opts.Paths[1] {
 				return nil, errLoad
 			}
 
-			return load(path)
+			return load(ctx, path)
 		}
 		s := newBubbleSession(t, opts)
 		s.resize(80, 30)
@@ -1059,8 +1068,8 @@ func TestAnimationStopsAfterLoopLimit(t *testing.T) {
 		files := map[string][]byte{"anim.gif": gifData(t, 2, 0)}
 		opts := bytesOptions(files, "anim.gif")
 		load := opts.Loader
-		opts.Loader = func(path string) (*media.Image, error) {
-			img, err := load(path)
+		opts.Loader = func(ctx context.Context, path string) (*media.Image, error) {
+			img, err := load(ctx, path)
 			img.LoopCount = 2
 
 			return img, err
@@ -1143,7 +1152,7 @@ func TestReloadPreservesViewport(t *testing.T) {
 
 func TestStdinImageCannotBeReloadedOrTrashed(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		img, err := media.LoadBytes(tui.StdinPath, pngData(t, 20, 20, color.White))
+		img, err := media.LoadBytes(t.Context(), tui.StdinPath, pngData(t, 20, 20, color.White))
 		if err != nil {
 			t.Fatalf("load: %v", err)
 		}
@@ -1151,12 +1160,12 @@ func TestStdinImageCannotBeReloadedOrTrashed(t *testing.T) {
 		s := newBubbleSession(t, tui.Options{
 			Paths:     []string{tui.StdinPath},
 			Preloaded: map[string]*media.Image{tui.StdinPath: img},
-			Loader: func(path string) (*media.Image, error) {
+			Loader: func(ctx context.Context, path string) (*media.Image, error) {
 				t.Errorf("loader called for %q", path)
 
 				return nil, errLoad
 			},
-			Trasher: func(path string) error {
+			Trasher: func(_ context.Context, path string) error {
 				t.Errorf("trasher called for %q", path)
 
 				return nil
@@ -1179,14 +1188,14 @@ func TestWatchReloadsChangedFile(t *testing.T) {
 		t.Fatalf("write image: %v", err)
 	}
 
-	watcher, err := sys.NewWatcher(10 * time.Millisecond)
+	watcher, err := sys.OpenWatcher(10 * time.Millisecond)
 	if err != nil {
 		t.Fatalf("create watcher: %v", err)
 	}
 
 	t.Cleanup(func() { _ = watcher.Close() })
 
-	s := newSession(tui.Options{Paths: []string{path}, Watcher: watcher})
+	s := newSession(t, tui.Options{Paths: []string{path}, Watcher: watcher})
 	deadline := time.After(10 * time.Second)
 
 	waitFooter := func(wants ...string) {
@@ -1244,8 +1253,8 @@ func TestPickerJumpsAndFilters(t *testing.T) {
 			Paths: []string{
 				"/pics/alpha.png", "/pics/beta.png", "/pics/trip/Gamma.png", "/pics/shot2.png",
 			},
-			Loader: func(path string) (*media.Image, error) {
-				return fakeLoader(map[string][2]int{path: {100, 100}})(path)
+			Loader: func(ctx context.Context, path string) (*media.Image, error) {
+				return fakeLoader(map[string][2]int{path: {100, 100}})(ctx, path)
 			},
 		}
 		s := newBubbleSession(t, opts)
@@ -1297,6 +1306,113 @@ func TestPickerJumpsAndFilters(t *testing.T) {
 	})
 }
 
+func TestPickerErasesPrecedingWord(t *testing.T) {
+	for _, test := range []struct{ query, want string }{
+		{"one two three", "/ one two █"},
+		{"one two  ", "/ one █"},
+		{"word", "/ █"},
+		{"  ", "/ █"},
+		{"été\u00a0nuit", "/ été\u00a0█"},
+	} {
+		synctest.Test(t, func(t *testing.T) {
+			s := newBubbleSession(t, galleryOptions(2))
+			s.resize(80, 24)
+			s.press("/", test.query, "ctrl+w")
+			requireContains(t, s.screen(), test.want)
+		})
+	}
+
+	synctest.Test(t, func(t *testing.T) {
+		s := newBubbleSession(t, galleryOptions(3))
+		s.resize(80, 24)
+
+		// With nothing to erase, the selection stays where it is.
+		s.press("/", "down", "ctrl+w", "enter")
+		requireContains(t, s.footer(), "2/3")
+	})
+}
+
+func TestPickerClosesOnEndOfInput(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s := newBubbleSession(t, galleryOptions(2))
+		s.resize(80, 24)
+
+		s.press("/", "img", "ctrl+d")
+		requireContains(t, s.screen(), "/ img█")
+
+		requireContains(t, s.press("ctrl+u", "ctrl+d"), "a=p,i=1")
+		requireMissing(t, s.screen(), "█")
+
+		if s.quit {
+			t.Fatal("ctrl+d quit the viewer instead of closing the picker")
+		}
+	})
+}
+
+func TestEndingSessionCancelsBackgroundWork(t *testing.T) {
+	for _, work := range []struct {
+		name  string
+		keys  []string
+		block func(opts *tui.Options, wait func(context.Context) error)
+	}{
+		{"load", nil, func(opts *tui.Options, wait func(context.Context) error) {
+			opts.Loader = func(ctx context.Context, _ string) (*media.Image, error) {
+				return nil, wait(ctx)
+			}
+		}},
+		{"trash", []string{"d", "y"}, func(opts *tui.Options, wait func(context.Context) error) {
+			opts.Trasher = func(ctx context.Context, _ string) error { return wait(ctx) }
+		}},
+		{"copy", []string{"Y"}, func(opts *tui.Options, wait func(context.Context) error) {
+			opts.ClipboardCopy = func(ctx context.Context, _ []byte) error { return wait(ctx) }
+		}},
+		{"open", []string{"o"}, func(opts *tui.Options, wait func(context.Context) error) {
+			opts.Opener = func(ctx context.Context, _ string) error { return wait(ctx) }
+		}},
+	} {
+		for name, end := range map[string]func(*session){
+			"quit":  func(s *session) { s.press("q") },
+			"close": func(s *session) { s.close() },
+		} {
+			t.Run(work.name+" "+name, func(t *testing.T) {
+				synctest.Test(t, func(t *testing.T) {
+					var started, canceled bool
+
+					opts := bytesOptions(
+						map[string][]byte{"a.png": pngData(t, 10, 10, color.White)}, "a.png",
+					)
+					work.block(&opts, func(ctx context.Context) error {
+						started = true
+
+						<-ctx.Done()
+
+						canceled = true
+
+						return ctx.Err()
+					})
+
+					s := newBubbleSession(t, opts)
+					s.resize(80, 24)
+					s.press(work.keys...)
+
+					if !started || canceled {
+						t.Fatalf("before the end: started=%t canceled=%t", started, canceled)
+					}
+
+					end(s)
+					s.settle()
+
+					if !canceled {
+						t.Fatal("work is still running")
+					}
+
+					requireMissing(t, s.screen(), "failed")
+				})
+			})
+		}
+	}
+}
+
 func TestSelectionMarksKeepGalleryOrder(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		opts := galleryOptions(4)
@@ -1328,7 +1444,7 @@ func TestTrashRequiresConfirmation(t *testing.T) {
 
 		var trashed []string
 
-		opts.Trasher = func(path string) error {
+		opts.Trasher = func(_ context.Context, path string) error {
 			trashed = append(trashed, path)
 
 			return nil
@@ -1374,7 +1490,7 @@ func TestTrashFollowsTheConfirmedImage(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		opts := galleryOptions(4)
 		failing := false
-		opts.Trasher = func(string) error {
+		opts.Trasher = func(context.Context, string) error {
 			time.Sleep(time.Second)
 
 			if failing {
@@ -1415,7 +1531,7 @@ func TestCopyImageUsesTransformedPixels(t *testing.T) {
 			copyErr error
 		)
 
-		opts.ClipboardCopy = func(data []byte) error {
+		opts.ClipboardCopy = func(_ context.Context, data []byte) error {
 			copied = data
 
 			return copyErr
@@ -1439,7 +1555,7 @@ func TestCopyImageUsesTransformedPixels(t *testing.T) {
 
 func TestInfoOverlayShowsMetadata(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		img, err := media.LoadBytes("photo.jpg", pngData(t, 400, 300, color.White))
+		img, err := media.LoadBytes(t.Context(), "photo.jpg", pngData(t, 400, 300, color.White))
 		if err != nil {
 			t.Fatalf("load: %v", err)
 		}
@@ -1496,7 +1612,7 @@ func TestBorderlessUsesWholeTerminal(t *testing.T) {
 		s := newBubbleSession(t, tui.Options{
 			Paths:   []string{"full.png"},
 			Loader:  fakeLoader(map[string][2]int{"full.png": {800, 480}}),
-			Trasher: func(string) error { return nil },
+			Trasher: func(context.Context, string) error { return nil },
 		})
 		s.resize(80, 24)
 
@@ -1554,7 +1670,7 @@ func TestHalfblockModeNeverEmitsKittySequences(t *testing.T) {
 		opts := bytesOptions(files, "a.png", "anim.gif")
 		opts.Protocol = kitty.ProtocolHalfblock
 		opts.ProtocolFallback = true
-		opts.Trasher = func(string) error { return nil }
+		opts.Trasher = func(context.Context, string) error { return nil }
 		s := newBubbleSession(t, opts)
 
 		raw := s.resize(80, 24)

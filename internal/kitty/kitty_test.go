@@ -2,6 +2,7 @@ package kitty_test
 
 import (
 	"bytes"
+	"context"
 	"encoding/base64"
 	"errors"
 	"fmt"
@@ -20,7 +21,7 @@ import (
 
 func TestUploadPNGChunkingAndRoundTrip(t *testing.T) {
 	payload := bytes.Repeat([]byte{0x89, 'P', 'N', 'G', 1, 2, 3, 4}, 1000) // 8000 bytes -> 3 chunks
-	seq := kitty.UploadPNG(7, payload, false)
+	seq := kitty.UploadPNG(7, payload, kitty.FramingDirect)
 
 	chunks := strings.Split(seq, "\x1b\\")
 	// Final split element after trailing ST is empty.
@@ -73,7 +74,7 @@ func TestUploadPNGChunkingAndRoundTrip(t *testing.T) {
 	}
 }
 
-func referenceUpload(id uint32, payload []byte, passthrough bool) string {
+func referenceUpload(id uint32, payload []byte, framing kitty.Framing) string {
 	var out strings.Builder
 
 	for first := true; len(payload) > 0; first = false {
@@ -86,7 +87,7 @@ func referenceUpload(id uint32, payload []byte, passthrough bool) string {
 		}
 
 		seq := "\x1b_G" + control + ";" + base64.StdEncoding.EncodeToString(chunk) + "\x1b\\"
-		if passthrough {
+		if framing == kitty.FramingTmuxPassthrough {
 			seq = "\x1bPtmux;" + strings.ReplaceAll(seq, "\x1b", "\x1b\x1b") + "\x1b\\"
 		}
 
@@ -104,14 +105,16 @@ func TestUploadPNGMatchesReferenceAtChunkBoundaries(t *testing.T) {
 		}
 
 		for _, id := range []uint32{7, math.MaxUint32} {
-			for _, passthrough := range []bool{false, true} {
-				got := kitty.UploadPNG(id, payload, passthrough)
-				if got != referenceUpload(id, payload, passthrough) {
+			for _, framing := range []kitty.Framing{
+				kitty.FramingDirect, kitty.FramingTmuxPassthrough,
+			} {
+				got := kitty.UploadPNG(id, payload, framing)
+				if got != referenceUpload(id, payload, framing) {
 					t.Errorf(
-						"size %d, id %d, passthrough %t: output differs",
+						"size %d, id %d, framing %d: output differs",
 						size,
 						id,
-						passthrough,
+						framing,
 					)
 				}
 			}
@@ -287,11 +290,11 @@ func clearRemoteEnv(t *testing.T) {
 func TestSupportsLocalTransport(t *testing.T) {
 	clearRemoteEnv(t)
 
-	if !kitty.SupportsLocalTransport(false) {
+	if !kitty.SupportsLocalTransport(kitty.FramingDirect) {
 		t.Error("local terminal: got false, want true")
 	}
 
-	if kitty.SupportsLocalTransport(true) {
+	if kitty.SupportsLocalTransport(kitty.FramingTmuxPassthrough) {
 		t.Error("passthrough: got true, want false")
 	}
 
@@ -299,7 +302,7 @@ func TestSupportsLocalTransport(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Setenv(name, "set")
 
-			if kitty.SupportsLocalTransport(false) {
+			if kitty.SupportsLocalTransport(kitty.FramingDirect) {
 				t.Error("got true, want false")
 			}
 		})
@@ -351,13 +354,13 @@ func TestPlaceFormatsCropAndPassthrough(t *testing.T) {
 		SrcH:    400,
 	}
 
-	direct := kitty.Place(3, 1, p, false)
+	direct := kitty.Place(3, 1, p, kitty.FramingDirect)
 	wantAPC := "\x1b_Ga=p,i=3,p=1,x=100,y=50,w=800,h=400,c=40,r=20,C=1,q=2\x1b\\"
 	if !strings.Contains(direct, "\x1b[3;5H") || !strings.Contains(direct, wantAPC) {
 		t.Fatalf("unexpected direct placement: %q", direct)
 	}
 
-	wrapped := kitty.Place(3, 1, p, true)
+	wrapped := kitty.Place(3, 1, p, kitty.FramingTmuxPassthrough)
 	if !strings.Contains(wrapped, "\x1bPtmux;\x1b\x1b_Ga=p,i=3,p=1") ||
 		!strings.Contains(wrapped, "\x1b\x1b\\\x1b\\") {
 		t.Fatalf("expected doubled ESC inside DCS tmux passthrough: %q", wrapped)
@@ -365,11 +368,11 @@ func TestPlaceFormatsCropAndPassthrough(t *testing.T) {
 }
 
 func TestDegenerateCommandsReturnEmpty(t *testing.T) {
-	if got := kitty.UploadPNG(1, nil, false); got != "" {
+	if got := kitty.UploadPNG(1, nil, kitty.FramingDirect); got != "" {
 		t.Fatalf("expected empty upload for nil payload, got %q", got)
 	}
 
-	if got := kitty.Place(1, 1, viewport.Placement{}, false); got != "" {
+	if got := kitty.Place(1, 1, viewport.Placement{}, kitty.FramingDirect); got != "" {
 		t.Fatalf("expected empty place for zero placement, got %q", got)
 	}
 }
@@ -422,6 +425,56 @@ func TestParseProtocolResponse(t *testing.T) {
 	}
 }
 
+func TestDetectFraming(t *testing.T) {
+	tests := []struct {
+		name   string
+		tmux   string
+		script string
+		want   kitty.Framing
+	}{
+		{"outside tmux", "", "exit 1", kitty.FramingDirect},
+		{"native image support", "set", "echo 1", kitty.FramingDirect},
+		{"image support off", "set", "echo 0", kitty.FramingTmuxPassthrough},
+		{"unknown format", "set", "echo", kitty.FramingTmuxPassthrough},
+		{"query fails", "set", "echo 1; exit 1", kitty.FramingTmuxPassthrough},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			fakeTmux(t, tt.script)
+			t.Setenv("TMUX", tt.tmux)
+
+			if got := kitty.DetectFraming(t.Context()); got != tt.want {
+				t.Errorf("got %d, want %d", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestDetectFramingHonorsCancellation(t *testing.T) {
+	fakeTmux(t, "echo 1")
+	t.Setenv("TMUX", "set")
+
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+
+	if got := kitty.DetectFraming(ctx); got != kitty.FramingTmuxPassthrough {
+		t.Errorf("got %d, want tmux passthrough", got)
+	}
+}
+
+func fakeTmux(t *testing.T, script string) {
+	t.Helper()
+
+	dir := t.TempDir()
+	if err := os.WriteFile(
+		filepath.Join(dir, "tmux"), []byte("#!/bin/sh\n"+script+"\n"), 0o700,
+	); err != nil {
+		t.Fatal(err)
+	}
+
+	t.Setenv("PATH", dir)
+}
+
 func TestDetectProtocolNonTTY(t *testing.T) {
 	t.Setenv("TMUX", "")
 
@@ -438,7 +491,7 @@ func TestDetectProtocolNonTTY(t *testing.T) {
 	done := make(chan kitty.Protocol, 1)
 	fd := int(r.Fd())
 
-	go func() { done <- kitty.DetectProtocol(fd, false) }()
+	go func() { done <- kitty.DetectProtocol(fd, kitty.FramingDirect) }()
 
 	select {
 	case got := <-done:
@@ -453,7 +506,7 @@ func TestDetectProtocolNonTTY(t *testing.T) {
 func TestDetectProtocolNativeTmuxSkipsProbe(t *testing.T) {
 	t.Setenv("TMUX", "/run/example,1,0")
 
-	if got := kitty.DetectProtocol(-1, false); got != kitty.ProtocolKitty {
+	if got := kitty.DetectProtocol(-1, kitty.FramingDirect); got != kitty.ProtocolKitty {
 		t.Fatalf("got %v, want kitty", got)
 	}
 }

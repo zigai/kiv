@@ -17,9 +17,9 @@ const (
 func newTestWatcher(t *testing.T, debounce time.Duration, target string) *Watcher {
 	t.Helper()
 
-	watcher, err := NewWatcher(debounce)
+	watcher, err := OpenWatcher(debounce)
 	if err != nil {
-		t.Fatalf("NewWatcher: %v", err)
+		t.Fatalf("OpenWatcher: %v", err)
 	}
 
 	t.Cleanup(func() {

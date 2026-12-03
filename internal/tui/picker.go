@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"unicode"
 
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
@@ -59,6 +60,21 @@ func (p *picker) setQuery(query string) {
 	p.filter()
 }
 
+func (p *picker) eraseRune() {
+	if runes := []rune(p.query); len(runes) > 0 {
+		p.setQuery(string(runes[:len(runes)-1]))
+	}
+}
+
+func (p *picker) eraseWord() {
+	if p.query == "" {
+		return
+	}
+
+	rest := strings.TrimRightFunc(p.query, unicode.IsSpace)
+	p.setQuery(strings.TrimRightFunc(rest, func(r rune) bool { return !unicode.IsSpace(r) }))
+}
+
 func (p *picker) move(delta int) {
 	p.cursor = max(min(p.cursor+delta, len(p.matches)-1), 0)
 }
@@ -83,10 +99,14 @@ func (v *viewer) handlePickerKey(msg tea.KeyPressMsg) tea.Cmd {
 		v.picker.move(1)
 	case "ctrl+u":
 		v.picker.setQuery("")
-	case "backspace":
-		if runes := []rune(v.picker.query); len(runes) > 0 {
-			v.picker.setQuery(string(runes[:len(runes)-1]))
+	case "ctrl+w":
+		v.picker.eraseWord()
+	case "ctrl+d":
+		if v.picker.query == "" {
+			return v.closeOverlay()
 		}
+	case "backspace":
+		v.picker.eraseRune()
 	default:
 		if msg.Text != "" {
 			v.picker.setQuery(v.picker.query + msg.Text)

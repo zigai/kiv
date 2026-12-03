@@ -35,10 +35,10 @@ type targetSwitch struct {
 	applied chan struct{}
 }
 
-// NewWatcher creates a debounced file watcher. Events emits the watched path
+// OpenWatcher creates a debounced file watcher. Events emits the watched path
 // whenever the file is written, created, or renamed. A non-positive debounce
 // selects the default of 100ms.
-func NewWatcher(debounce time.Duration) (*Watcher, error) {
+func OpenWatcher(debounce time.Duration) (*Watcher, error) {
 	fsWatcher, err := fsnotify.NewWatcher()
 	if err != nil {
 		return nil, fmt.Errorf("create file watcher: %w", err)

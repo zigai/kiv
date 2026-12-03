@@ -23,16 +23,22 @@ const (
 	firstTrashSequence = 2
 )
 
+const trashToolTimeout = 10 * time.Second
+
 var errUnsupportedFileType = errors.New("cannot move this file type across filesystems")
 
 type renameFunc func(oldPath string, newPath string) error
 
 // TrashFile moves path to the user's trash. Symbolic links are trashed
 // themselves, not their targets.
-func TrashFile(path string) error {
+func TrashFile(ctx context.Context, path string) error {
 	absPath, err := existingAbsPath(path)
 	if err != nil {
 		return err
+	}
+
+	if err := ctx.Err(); err != nil {
+		return fmt.Errorf("trash file: %w", err)
 	}
 
 	if runtime.GOOS == darwinOS {
@@ -44,7 +50,7 @@ func TrashFile(path string) error {
 		return trashDarwin(absPath, filepath.Join(home, ".Trash"))
 	}
 
-	return trashFreeDesktop(absPath)
+	return trashFreeDesktop(ctx, absPath)
 }
 
 // TrashXDG moves path into trashRoot following the FreeDesktop.org Trash
@@ -66,13 +72,13 @@ func existingAbsPath(path string) (string, error) {
 	return absPath, nil
 }
 
-func trashFreeDesktop(absPath string) error {
+func trashFreeDesktop(ctx context.Context, absPath string) error {
 	if gio, err := exec.LookPath("gio"); err == nil {
-		return runTrashTool(gio, "trash", "--", absPath)
+		return runTrashTool(ctx, gio, "trash", "--", absPath)
 	}
 
 	if trashPut, err := exec.LookPath("trash-put"); err == nil {
-		return runTrashTool(trashPut, "--", absPath)
+		return runTrashTool(ctx, trashPut, "--", absPath)
 	}
 
 	trashRoot, err := defaultTrashRoot()
@@ -83,10 +89,23 @@ func trashFreeDesktop(absPath string) error {
 	return TrashXDG(absPath, trashRoot)
 }
 
-func runTrashTool(bin string, args ...string) error {
-	output, err := exec.CommandContext(context.Background(), bin, args...).CombinedOutput()
+func runTrashTool(ctx context.Context, bin string, args ...string) error {
+	toolCtx, cancel := context.WithTimeout(ctx, trashToolTimeout)
+	defer cancel()
+
+	cmd := exec.CommandContext(toolCtx, bin, args...)
+	// A surviving child of a killed tool would otherwise hold the output pipe
+	// open and block past the timeout.
+	cmd.WaitDelay = time.Second
+
+	output, err := cmd.CombinedOutput()
 	if err != nil {
-		return fmt.Errorf("run %s: %w: %s", filepath.Base(bin), err, bytes.TrimSpace(output))
+		return fmt.Errorf(
+			"run %s: %w: %s",
+			filepath.Base(bin),
+			errors.Join(err, toolCtx.Err()),
+			bytes.TrimSpace(output),
+		)
 	}
 
 	return nil

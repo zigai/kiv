@@ -1,7 +1,15 @@
 package main
 
-import "github.com/zigai/kiv/internal/cli"
+import (
+	"os"
+
+	"github.com/spf13/cobra"
+
+	"github.com/zigai/kiv/internal/cli"
+)
 
 func main() {
-	cli.Execute()
+	cobra.EnableCommandSorting = false
+
+	os.Exit(cli.Execute())
 }

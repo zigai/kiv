@@ -244,7 +244,7 @@ func decodePNG(t *testing.T, data []byte) image.Image {
 func renderPNG(t *testing.T, img *media.Image) []byte {
 	t.Helper()
 
-	_, data, err := img.Render(0, media.Transform{}, media.BgDark)
+	_, data, err := img.Render(0, media.Transform{}, media.BackgroundDark)
 	if err != nil {
 		t.Fatalf("render: %v", err)
 	}
@@ -255,7 +255,7 @@ func renderPNG(t *testing.T, img *media.Image) []byte {
 func requireOriented(t *testing.T, path string, w, h int, marker image.Point) *media.Image {
 	t.Helper()
 
-	gotW, gotH, err := media.Dimensions(path)
+	gotW, gotH, err := media.Dimensions(t.Context(), path)
 	if err != nil {
 		t.Fatalf("dimensions: %v", err)
 	}
@@ -264,7 +264,7 @@ func requireOriented(t *testing.T, path string, w, h int, marker image.Point) *m
 		t.Fatalf("dimensions = %dx%d, want %dx%d", gotW, gotH, w, h)
 	}
 
-	img, err := media.Load(path)
+	img, err := media.Load(t.Context(), path)
 	if err != nil {
 		t.Fatalf("load: %v", err)
 	}
@@ -276,7 +276,7 @@ func requireOriented(t *testing.T, path string, w, h int, marker image.Point) *m
 	requireMarker(t, img.SourceImage, w, h, marker)
 	requireMarker(t, decodePNG(t, renderPNG(t, img)), w, h, marker)
 
-	gotW, gotH, thumb, err := media.Thumbnail(path, 64)
+	gotW, gotH, thumb, err := media.Thumbnail(t.Context(), path, 64)
 	if err != nil {
 		t.Fatalf("thumbnail: %v", err)
 	}

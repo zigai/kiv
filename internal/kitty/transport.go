@@ -30,8 +30,8 @@ var (
 // share files and memory with this process. It does not query the terminal; use
 // [ProbeLocalTransport] to confirm before relying on [UploadFile] or
 // [UploadShmRGBA].
-func SupportsLocalTransport(passthrough bool) bool {
-	if passthrough {
+func SupportsLocalTransport(framing Framing) bool {
+	if framing == FramingTmuxPassthrough {
 		return false
 	}
 
@@ -48,7 +48,7 @@ func SupportsLocalTransport(passthrough bool) bool {
 // reports whether it could. Like [DetectProtocol], it consumes pending input on
 // fd, so call it before anything else reads the terminal.
 func ProbeLocalTransport(fd int) bool {
-	if !SupportsLocalTransport(false) {
+	if !SupportsLocalTransport(FramingDirect) {
 		return false
 	}
 
@@ -62,7 +62,7 @@ func ProbeLocalTransport(fd int) bool {
 
 	query := fmt.Sprintf(localProbeFormat, base64.StdEncoding.EncodeToString([]byte(name)))
 
-	return bytes.Contains(queryTerminal(fd, query, false), []byte(localProbeOK))
+	return bytes.Contains(queryTerminal(fd, query, FramingDirect), []byte(localProbeOK))
 }
 
 // UploadFile returns a sequence that makes the terminal read the PNG at absPath

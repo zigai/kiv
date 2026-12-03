@@ -31,7 +31,7 @@ func (v *viewer) toggleWatch() tea.Cmd {
 
 func (v *viewer) startWatching() tea.Cmd {
 	if v.watcher == nil {
-		watcher, err := sys.NewWatcher(watchDebounce)
+		watcher, err := sys.OpenWatcher(watchDebounce)
 		if err != nil {
 			return v.setStatus("watch failed: " + err.Error())
 		}

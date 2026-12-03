@@ -97,7 +97,7 @@ func TestAnimatedGIFCompositesFrames(t *testing.T) {
 				Config:   image.Config{Width: 3, Height: 1},
 			})
 
-			img, err := media.LoadBytes("anim.gif", data)
+			img, err := media.LoadBytes(t.Context(), "anim.gif", data)
 			if err != nil {
 				t.Fatalf("load gif: %v", err)
 			}
@@ -146,7 +146,7 @@ func TestGIFLoopCountIsTotalPlays(t *testing.T) {
 				LoopCount: tt.stored,
 			})
 
-			img, err := media.LoadBytes("anim.gif", data)
+			img, err := media.LoadBytes(t.Context(), "anim.gif", data)
 			if err != nil {
 				t.Fatalf("load gif: %v", err)
 			}
@@ -165,7 +165,7 @@ func TestGIFFrameCountIsCapped(t *testing.T) {
 		g.Delay = append(g.Delay, 1)
 	}
 
-	img, err := media.LoadBytes("anim.gif", encodeGIF(t, g))
+	img, err := media.LoadBytes(t.Context(), "anim.gif", encodeGIF(t, g))
 	if err != nil {
 		t.Fatalf("load gif: %v", err)
 	}
@@ -182,7 +182,7 @@ func TestStaticGIFFillsCanvas(t *testing.T) {
 		Config: image.Config{Width: 3, Height: 1},
 	})
 
-	img, err := media.LoadBytes("still.gif", data)
+	img, err := media.LoadBytes(t.Context(), "still.gif", data)
 	if err != nil {
 		t.Fatalf("load gif: %v", err)
 	}
@@ -199,7 +199,7 @@ func TestAnimatedWebP(t *testing.T) {
 
 	data := decodeFixture(t, animatedWebPFixture)
 
-	img, err := media.LoadBytes("anim.webp", data)
+	img, err := media.LoadBytes(t.Context(), "anim.webp", data)
 	if err != nil {
 		t.Fatalf("load webp: %v", err)
 	}
@@ -224,7 +224,7 @@ func TestAnimatedWebP(t *testing.T) {
 		}
 	}
 
-	w, h, thumb, err := media.ThumbnailBytes(data, 2)
+	w, h, thumb, err := media.ThumbnailBytes(t.Context(), data, 2)
 	if err != nil || w != 4 || h != 2 {
 		t.Fatalf("thumbnail = %dx%d, %v, want original 4x2", w, h, err)
 	}

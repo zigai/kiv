@@ -25,9 +25,9 @@ var (
 //
 //exhaustruct:optional
 type sharedPixels struct {
-	// creating is held for reading while an object is created, so that close can
+	// createMu is held for reading while an object is created, so that close can
 	// wait for creations in progress without stalling anything else.
-	creating sync.RWMutex
+	createMu sync.RWMutex
 	closed   bool
 
 	mu    sync.Mutex
@@ -35,8 +35,8 @@ type sharedPixels struct {
 }
 
 func (s *sharedPixels) upload(id uint32, img image.Image) (frameUpload, error) {
-	s.creating.RLock()
-	defer s.creating.RUnlock()
+	s.createMu.RLock()
+	defer s.createMu.RUnlock()
 
 	if s.closed {
 		return frameUpload{}, errSharedPixelsClosed
@@ -83,8 +83,8 @@ func (s *sharedPixels) discard(path string) {
 }
 
 func (s *sharedPixels) close() {
-	s.creating.Lock()
-	defer s.creating.Unlock()
+	s.createMu.Lock()
+	defer s.createMu.Unlock()
 
 	s.closed = true
 

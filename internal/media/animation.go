@@ -2,6 +2,7 @@ package media
 
 import (
 	"bytes"
+	"context"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -206,17 +207,25 @@ func parseWebPAnimation(data []byte) (webpAnimation, bool) {
 		case id == "ANMF" && len(chunk) >= anmfHeaderSize:
 			animated = true
 			// A 24-bit duration followed by the frame flags byte.
-			duration := binary.LittleEndian.Uint32(
+			durationMillis := binary.LittleEndian.Uint32(
 				chunk[anmfDurationOffset:],
 			) & 0xffffff //nolint:mnd // 24-bit mask
-			anim.delays = append(anim.delays, frameDelay(time.Duration(duration)*time.Millisecond))
+			anim.delays = append(
+				anim.delays,
+				frameDelay(time.Duration(durationMillis)*time.Millisecond),
+			)
 		}
 	}
 
 	return anim, animated
 }
 
-func decodeAnimatedWebP(data []byte, anim webpAnimation, maxFrames int) (picture, error) {
+func decodeAnimatedWebP(
+	ctx context.Context,
+	data []byte,
+	anim webpAnimation,
+	maxFrames int,
+) (picture, error) {
 	cfg, err := webp.DecodeConfig(bytes.NewReader(data))
 	if err != nil {
 		return picture{}, fmt.Errorf("decode webp header: %w", err)
@@ -240,6 +249,7 @@ func decodeAnimatedWebP(data []byte, anim webpAnimation, maxFrames int) (picture
 	out.Grow(limit*frameSize + bytes.MinRead)
 
 	err = runConverter(
+		ctx,
 		source{file: "", data: data, format: formatWebP},
 		&out,
 		converter{name: "magick", args: []string{

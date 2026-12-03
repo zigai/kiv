@@ -2,7 +2,10 @@ package cli
 
 import (
 	"bytes"
+	"context"
 	"encoding/base64"
+	"errors"
+	"fmt"
 	"image"
 	"image/png"
 	"io"
@@ -11,44 +14,384 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
+
+	"github.com/spf13/cobra"
+	"github.com/spf13/pflag"
 
 	"github.com/zigai/kiv/internal/tui"
 )
 
-func TestRootCommandShowsHelpByDefault(t *testing.T) {
-	stdout, stderr, err := executeRootCommand()
+var errDecode = errors.New("broken image")
+
+type brokenPipeWriter struct{}
+
+func (brokenPipeWriter) Write([]byte) (int, error) {
+	return 0, &os.PathError{Op: "write", Path: "/dev/stdout", Err: syscall.EPIPE}
+}
+
+// untouchedReader fails the test when anything reads it.
+type untouchedReader struct{ t *testing.T }
+
+func (r untouchedReader) Read([]byte) (int, error) {
+	r.t.Error("standard input was read")
+
+	return 0, io.EOF
+}
+
+func TestMain(m *testing.M) {
+	cobra.EnableCommandSorting = false
+
+	os.Exit(m.Run())
+}
+
+func TestHelpIsOnlyBoundToTheLongFlag(t *testing.T) {
+	stdout, stderr, code := runCLI(t, nil, "--help")
+	if code != 0 || stderr != "" {
+		t.Fatalf("--help: code = %d, stderr = %q", code, stderr)
+	}
+
+	for _, want := range []string{"Usage:", "kiv [flags]", "--help", "Show help"} {
+		if !strings.Contains(stdout, want) {
+			t.Errorf("--help is missing %q in:\n%s", want, stdout)
+		}
+	}
+
+	if strings.Contains(stdout, "-h,") {
+		t.Errorf("--help binds -h in:\n%s", stdout)
+	}
+
+	for _, args := range [][]string{{"-h"}, {"-rh"}, {"completion", "bash", "-h"}} {
+		stdout, stderr, code := runCLI(t, nil, args...)
+		if code != 2 || stdout != "" || !strings.Contains(stderr, "unknown shorthand flag: 'h'") {
+			t.Errorf("%v: code = %d, stdout = %q, stderr = %q", args, code, stdout, stderr)
+		}
+	}
+}
+
+func TestHelpGroupsCoverEveryFlag(t *testing.T) {
+	cmd := newRootCommand()
+	cmd.InitDefaultHelpFlag()
+
+	grouped := make(map[string]bool)
+	for _, group := range rootFlagGroups {
+		for _, name := range group.names {
+			if grouped[name] {
+				t.Errorf("flag --%s listed in multiple help groups", name)
+			}
+
+			grouped[name] = true
+		}
+	}
+
+	visit := func(f *pflag.Flag) {
+		if !f.Hidden && !grouped[f.Name] {
+			t.Errorf("visible flag --%s is missing from rootFlagGroups", f.Name)
+		}
+	}
+	cmd.Flags().VisitAll(visit)
+	cmd.PersistentFlags().VisitAll(visit)
+
+	stdout, stderr, code := runCLI(t, nil, "--help")
+	if code != 0 || stderr != "" {
+		t.Fatalf("--help: code = %d, stderr = %q", code, stderr)
+	}
+
+	prev := -1
+	for _, heading := range []string{"\nViewer:\n", "\nGallery:\n", "\nActions:\n", "--help"} {
+		idx := strings.Index(stdout, heading)
+		if idx <= prev {
+			t.Errorf("expected %q after offset %d in:\n%s", heading, prev, stdout)
+		}
+
+		prev = idx
+	}
+
+	for _, rawType := range []string{" string ", " int "} {
+		if strings.Contains(stdout, rawType) {
+			t.Errorf("raw pflag type %q leaked into --help:\n%s", rawType, stdout)
+		}
+	}
+}
+
+func TestInvalidInvocationsAreUsageErrors(t *testing.T) {
+	for _, test := range []struct {
+		args []string
+		want string
+	}{
+		{[]string{"-v"}, "'v'"},
+		{[]string{"-G", "a.png"}, "'G'"},
+		{[]string{"-1", "a.png"}, "'1'"},
+		{[]string{"--bogus"}, "--bogus"},
+		{[]string{"--sort=bogus", "a.png"}, "bogus"},
+		{[]string{"--protocol=bogus", "a.png"}, "bogus"},
+		{[]string{"--bg=bogus", "a.png"}, "bogus"},
+		{[]string{"--thumb", "0", "a.png"}, "--thumb"},
+		{[]string{"--thumb", "many", "a.png"}, "many"},
+		{[]string{"--index", "-1", "a.png"}, "--index"},
+		{[]string{"--fit-size", "80x24", "--thumb", "10", "a.png"}, "fit-size thumb"},
+		{[]string{"--version", "--fit-size", "80x24", "--thumb", "10"}, "fit-size thumb"},
+		{[]string{"--fit-size", "", "a.png"}, "invalid terminal size"},
+		{[]string{"--fit-size", "80", "a.png"}, "invalid terminal size"},
+		{[]string{"--fit-size", "80xtall", "a.png"}, "invalid terminal size"},
+		{[]string{"--fit-size", "0x24", "-"}, "invalid terminal size"},
+		{[]string{"--fit-size", "80x24", "a.png", "b.png"}, "single image"},
+		{[]string{"--thumb", "10", "a.png", "b.png"}, "single image"},
+		{[]string{"-", "a.png"}, "cannot combine -"},
+		{[]string{"--completion", "tcsh"}, "tcsh"},
+		{[]string{"--completion", ""}, "unsupported shell"},
+	} {
+		stdout, stderr, code := runCLI(t, untouchedReader{t: t}, test.args...)
+		if code != 2 || stdout != "" {
+			t.Errorf("%q: code = %d, stdout = %q, want a usage error", test.args, code, stdout)
+		}
+
+		problem, rest, _ := strings.Cut(stderr, "\n")
+		if !strings.HasPrefix(problem, "kiv: ") || !strings.Contains(problem, test.want) ||
+			!strings.Contains(rest, "Usage: kiv [flags]") {
+			t.Errorf("%q: stderr = %q, want %q named first", test.args, stderr, test.want)
+		}
+	}
+}
+
+func TestMissingInputIsAUsageError(t *testing.T) {
+	device, err := os.Open(os.DevNull)
 	if err != nil {
-		t.Fatalf("execute root command: %v", err)
+		t.Fatal(err)
 	}
 
-	if stderr != "" {
-		t.Fatalf("stderr = %q, want empty", stderr)
+	t.Cleanup(func() { _ = device.Close() })
+
+	for name, stdin := range map[string]io.Reader{
+		"character device": device,
+		"empty pipe":       strings.NewReader(""),
+	} {
+		stdout, stderr, code := runCLI(t, stdin)
+		if code != 2 || stdout != "" || !strings.Contains(stderr, "<image-or-dir>") {
+			t.Errorf("%s: code = %d, stdout = %q, stderr = %q", name, code, stdout, stderr)
+		}
+	}
+}
+
+func TestGenerateCompletion(t *testing.T) {
+	for shell, want := range map[string]string{
+		"bash": "__start_kiv",
+		"zsh":  "#compdef kiv",
+		"fish": "complete -c kiv",
+	} {
+		stdout, stderr, code := runCLI(t, untouchedReader{t: t}, "--completion", shell)
+		if code != 0 || stderr != "" || !strings.Contains(stdout, want) {
+			t.Errorf("%s: code = %d, stderr = %q, want %q on stdout", shell, code, stderr, want)
+		}
+	}
+}
+
+func TestFlagValuesAreCompleted(t *testing.T) {
+	for flag, want := range map[string]string{
+		"--sort":       "name\nmtime\nsize\nnone\n:4\n",
+		"--protocol":   "auto\nkitty\nhalfblock\n:4\n",
+		"--bg":         "dark\nlight\nchecker\n:4\n",
+		"--completion": "bash\nzsh\nfish\n:4\n",
+	} {
+		stdout, _, code := runCLI(t, nil, "__complete", flag, "")
+		if code != 0 || stdout != want {
+			t.Errorf("%s: code = %d, stdout = %q, want %q", flag, code, stdout, want)
+		}
+	}
+}
+
+func TestStartIndexMustExist(t *testing.T) {
+	dir := t.TempDir()
+	for _, name := range []string{"a.png", "b.png"} {
+		if err := os.WriteFile(filepath.Join(dir, name), pngBytes(t, 4, 4), 0o600); err != nil {
+			t.Fatal(err)
+		}
 	}
 
-	if !strings.Contains(stdout, "Usage:") {
-		t.Fatalf("stdout = %q, want Usage section", stdout)
+	for _, test := range []struct {
+		stdin io.Reader
+		args  []string
+		want  string
+	}{
+		{nil, []string{"--index", "2", dir}, "kiv: image index out of range: 2 (found 2)\n"},
+		{
+			bytes.NewReader(pngBytes(t, 4, 4)),
+			[]string{"-i1", "-"},
+			"kiv: image index out of range: 1 (found 1)\n",
+		},
+	} {
+		stdout, stderr, code := runCLI(t, test.stdin, test.args...)
+		if code != 1 || stdout != "" || stderr != test.want {
+			t.Errorf("%v: code = %d, stdout = %q, stderr = %q", test.args, code, stdout, stderr)
+		}
 	}
 
-	if !strings.Contains(stdout, "kiv [flags]") {
-		t.Fatalf("stdout = %q, want command usage", stdout)
+	var (
+		options rootOptions
+		viewer  tui.Options
+	)
+
+	cmd := options.command()
+	if err := cmd.ParseFlags([]string{"--index", "1"}); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := options.selectImages(&viewer, cmd, []string{dir}, nil); err != nil {
+		t.Fatal(err)
+	}
+
+	if viewer.InitialIndex != 1 {
+		t.Fatalf("initial index = %d, want the last image", viewer.InitialIndex)
+	}
+}
+
+func TestNoGalleryKeepsOnlyTheNamedImage(t *testing.T) {
+	dir := t.TempDir()
+	for _, name := range []string{"a.png", "b.png"} {
+		if err := os.WriteFile(filepath.Join(dir, name), pngBytes(t, 4, 4), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	for _, test := range []struct {
+		flags []string
+		want  int
+	}{{nil, 2}, {[]string{"--no-gallery"}, 1}} {
+		var (
+			options rootOptions
+			viewer  tui.Options
+		)
+
+		cmd := options.command()
+		if err := cmd.ParseFlags(test.flags); err != nil {
+			t.Fatal(err)
+		}
+
+		imagePath := filepath.Join(dir, "a.png")
+		if err := options.selectImages(&viewer, cmd, []string{imagePath}, nil); err != nil {
+			t.Fatal(err)
+		}
+
+		if len(viewer.Paths) != test.want {
+			t.Errorf("%v: paths = %v, want %d", test.flags, viewer.Paths, test.want)
+		}
+	}
+}
+
+func TestRenderError(t *testing.T) {
+	const usage = "kiv: broken image\n\nUsage: kiv [flags] <image-or-dir>...\n\n" +
+		"Run 'kiv --help' for details.\n"
+
+	const colorUsage = "\x1b[1;31mkiv:\x1b[0m broken image\n\n" +
+		"Usage: kiv [flags] <image-or-dir>...\n\n" +
+		"\x1b[2mRun 'kiv --help' for details.\x1b[0m\n"
+
+	interrupted := fmt.Errorf("load: %w", context.Canceled)
+
+	for _, test := range []struct {
+		name     string
+		canceled bool
+		err      error
+		color    bool
+		code     int
+		want     string
+	}{
+		{"success", false, nil, true, 0, ""},
+		{"broken pipe", false, fmt.Errorf("print: %w", syscall.EPIPE), true, 0, ""},
+		{"interrupted", true, interrupted, true, 130, ""},
+		{"other cancellation", false, interrupted, false, 1, "kiv: load: context canceled\n"},
+		{"failure", false, errDecode, false, 1, "kiv: broken image\n"},
+		{"color failure", false, errDecode, true, 1, "\x1b[1;31mkiv:\x1b[0m broken image\n"},
+		{"usage", false, usageError{err: errDecode}, false, 2, usage},
+		{"color usage", false, usageError{err: errDecode}, true, 2, colorUsage},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+
+			if test.canceled {
+				cancel()
+			}
+
+			var stdout, stderr bytes.Buffer
+
+			cmd := newRootCommand()
+			cmd.SetOut(&stdout)
+			cmd.SetContext(ctx)
+
+			code := renderError(&stderr, cmd, test.err, test.color)
+			if code != test.code || stderr.String() != test.want || stdout.Len() != 0 {
+				t.Fatalf("code = %d, stderr = %q, stdout = %q", code, &stderr, &stdout)
+			}
+		})
+	}
+}
+
+func TestClosedOutputPipeIsNotAnError(t *testing.T) {
+	imagePath := filepath.Join(t.TempDir(), "a.png")
+	if err := os.WriteFile(imagePath, pngBytes(t, 4, 4), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, args := range [][]string{
+		{"--version"},
+		{"--completion", "bash"},
+		{"--completion", "zsh"},
+		{"--completion", "fish"},
+		{"--fit-size", "80x24", imagePath},
+		{"--thumb", "10", imagePath},
+	} {
+		var stderr bytes.Buffer
+
+		cmd := newRootCommand()
+		cmd.SetOut(brokenPipeWriter{})
+		cmd.SetErr(&stderr)
+		cmd.SetArgs(args)
+
+		failed, err := cmd.ExecuteContextC(t.Context())
+		if err == nil {
+			t.Errorf("%v: the write error was dropped", args)
+		}
+
+		if code := renderError(&stderr, failed, err, false); code != 0 || stderr.Len() != 0 {
+			t.Errorf("%v: code = %d, stderr = %q", args, code, &stderr)
+		}
+	}
+
+	if err := printPaths(brokenPipeWriter{}, []string{imagePath}); !errors.Is(err, syscall.EPIPE) {
+		t.Errorf("print paths: err = %v, want EPIPE", err)
+	}
+}
+
+func TestInterruptEndsBlockedStandardInput(t *testing.T) {
+	stdin, writer := io.Pipe()
+	ctx, cancel := context.WithCancel(t.Context())
+
+	t.Cleanup(func() { _ = writer.Close() })
+	time.AfterFunc(10*time.Millisecond, cancel)
+
+	cmd := newRootCommand()
+	cmd.SetIn(stdin)
+	cmd.SetArgs([]string{"--thumb", "10", "-"})
+
+	var stderr bytes.Buffer
+
+	failed, err := cmd.ExecuteContextC(ctx)
+	if code := renderError(&stderr, failed, err, false); code != 130 || stderr.Len() != 0 {
+		t.Fatalf("code = %d, stderr = %q, want a silent 130", code, &stderr)
 	}
 }
 
 func TestRootCommandShowsVersion(t *testing.T) {
-	stdout, stderr, err := executeRootCommand("--version")
-	if err != nil {
-		t.Fatalf("execute root command: %v", err)
-	}
-
-	if stderr != "" {
-		t.Fatalf("stderr = %q, want empty", stderr)
-	}
-
 	pattern := regexp.MustCompile(`^kiv \S+ \([^(),\s]+(?:, dirty)?\)\n$`)
-	if !pattern.MatchString(stdout) {
-		t.Fatalf("unexpected version: %q", stdout)
+
+	for _, flag := range []string{"-V", "--version"} {
+		stdout, stderr, code := runCLI(t, untouchedReader{t: t}, flag)
+		if code != 0 || stderr != "" || !pattern.MatchString(stdout) {
+			t.Errorf("%s: code = %d, stdout = %q, stderr = %q", flag, code, stdout, stderr)
+		}
 	}
 }
 
@@ -57,6 +400,25 @@ func executeRootCommand(args ...string) (string, string, error) {
 }
 
 func executeRootCommandWithInput(stdin io.Reader, args ...string) (string, string, error) {
+	stdout, stderr, _, err := executeC(stdin, args...)
+
+	return stdout, stderr, err
+}
+
+// runCLI runs the command the way Execute does, with errors rendered to stderr.
+func runCLI(t *testing.T, stdin io.Reader, args ...string) (string, string, int) {
+	t.Helper()
+
+	stdout, stderr, cmd, err := executeC(stdin, args...)
+
+	var rendered bytes.Buffer
+
+	code := renderError(&rendered, cmd, err, false)
+
+	return stdout, stderr + rendered.String(), code
+}
+
+func executeC(stdin io.Reader, args ...string) (string, string, *cobra.Command, error) {
 	var (
 		stdout bytes.Buffer
 		stderr bytes.Buffer
@@ -68,9 +430,9 @@ func executeRootCommandWithInput(stdin io.Reader, args ...string) (string, strin
 	rootCommand.SetErr(&stderr)
 	rootCommand.SetArgs(args)
 
-	err := rootCommand.Execute()
+	cmd, err := rootCommand.ExecuteC()
 
-	return stdout.String(), stderr.String(), err
+	return stdout.String(), stderr.String(), cmd, err
 }
 
 func TestVersionTextMetadata(t *testing.T) {
@@ -198,15 +560,6 @@ func pngBytes(t *testing.T, width int, height int) []byte {
 	return buf.Bytes()
 }
 
-func TestInvalidChoicesAreRejected(t *testing.T) {
-	for _, arg := range []string{"--sort=bogus", "--protocol=bogus", "--bg=bogus"} {
-		_, _, err := executeRootCommand(arg, "missing.png")
-		if err == nil || !strings.Contains(err.Error(), "bogus") {
-			t.Errorf("%s: err = %v, want the rejected value named", arg, err)
-		}
-	}
-}
-
 func TestDiscoveryFlagsSelectAndOrderImages(t *testing.T) {
 	dir := t.TempDir()
 	start := time.Date(2024, 1, 1, 0, 0, 0, 0, time.UTC)
@@ -243,7 +596,7 @@ func TestDiscoveryFlagsSelectAndOrderImages(t *testing.T) {
 		{nil, []string{"a.png", "b.png"}},
 		{[]string{"-r"}, []string{"a.png", "b.png", "sub/c.png"}},
 		{[]string{"--reverse"}, []string{"b.png", "a.png"}},
-		{[]string{"--recursive", "--sort", "mtime"}, []string{"b.png", "sub/c.png", "a.png"}},
+		{[]string{"--recursive", "-s", "mtime"}, []string{"b.png", "sub/c.png", "a.png"}},
 		{[]string{"-r", "--sort=size", "--reverse"}, []string{"b.png", "a.png", "sub/c.png"}},
 	} {
 		var (
@@ -261,7 +614,9 @@ func TestDiscoveryFlagsSelectAndOrderImages(t *testing.T) {
 			t.Fatalf("%v: settings: %v", test.flags, err)
 		}
 
-		err = options.selectImages(&viewer, cmd, []string{dir}, nil, settings.sort)
+		options.settings = settings
+
+		err = options.selectImages(&viewer, cmd, []string{dir}, nil)
 		if err != nil {
 			t.Fatalf("%v: select images: %v", test.flags, err)
 		}
@@ -312,19 +667,10 @@ func TestStdinImage(t *testing.T) {
 	}
 }
 
-func TestEmptyAndMixedStdin(t *testing.T) {
-	stdout, _, err := executeRootCommandWithInput(strings.NewReader(""))
-	if err != nil || !strings.Contains(stdout, "Usage:") {
-		t.Errorf("empty implicit stdin: stdout = %q, err = %v, want help", stdout, err)
-	}
-
-	if _, _, err := executeRootCommandWithInput(strings.NewReader(""), "-"); err == nil {
-		t.Error("empty explicit stdin: expected an error")
-	}
-
-	data := bytes.NewReader(pngBytes(t, 10, 10))
-	if _, _, err := executeRootCommandWithInput(data, "-", "other.png"); err == nil {
-		t.Error("stdin combined with a path: expected an error")
+func TestEmptyExplicitStdinFails(t *testing.T) {
+	stdout, stderr, code := runCLI(t, strings.NewReader(""), "-")
+	if code != 1 || stdout != "" || strings.Contains(stderr, "Usage:") {
+		t.Errorf("code = %d, stdout = %q, stderr = %q, want a plain failure", code, stdout, stderr)
 	}
 }
 
