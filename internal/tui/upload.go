@@ -134,9 +134,12 @@ func (v *viewer) handleFrameUploaded(msg frameUploadedMsg) tea.Cmd {
 
 		return tea.Batch(v.showFrame(), v.scheduleFrame())
 	case active && hasNext && msg.target.key == next:
-		seq := v.storeUpload(msg).takeUnsent()
+		upload := v.storeUpload(msg)
+		if !v.painted {
+			return v.uploadMissingFrame()
+		}
 
-		return tea.Batch(rawCmd(seq+v.evictUploads()), v.uploadMissingFrame())
+		return tea.Batch(v.emit(upload.takeUnsent()+v.evictUploads()), v.uploadMissingFrame())
 	default:
 		v.encoder.shared.discard(msg.upload.shmPath)
 

@@ -283,6 +283,18 @@ func (img *Image) stillPNG() ([]byte, error) {
 		return img.PNGBytes, nil
 	}
 
+	// The loader never decodes, so decodeStill may call stillPNG for its bytes.
+	if img.loadPNG != nil {
+		data, err := img.loadPNG()
+		if err != nil {
+			return nil, err
+		}
+
+		img.PNGBytes = data
+
+		return data, nil
+	}
+
 	still, err := img.decodeFrame(0)
 	if err != nil {
 		return nil, err

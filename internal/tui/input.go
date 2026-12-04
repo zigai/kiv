@@ -149,7 +149,7 @@ func (v *viewer) handleWheel(mouse tea.Mouse) tea.Cmd {
 
 	v.vp.ZoomBy(factor, mouse.X-v.canvasInset(), mouse.Y-v.canvasInset())
 
-	return rawCmd(v.placeSequence())
+	return v.emit(v.placeSequence())
 }
 
 func (v *viewer) handleDrag(mouse tea.Mouse) tea.Cmd {
@@ -161,7 +161,7 @@ func (v *viewer) handleDrag(mouse tea.Mouse) tea.Cmd {
 	v.dragLastX, v.dragLastY = mouse.X, mouse.Y
 	v.vp.PanCells(float64(-dx), float64(-dy))
 
-	return rawCmd(v.placeSequence())
+	return v.emit(v.placeSequence())
 }
 
 func (v *viewer) onCanvas(mouse tea.Mouse) bool {
@@ -216,7 +216,7 @@ func adjustView(adjust func(*viewport.State)) func(*viewer) tea.Cmd {
 
 		adjust(&v.vp)
 
-		return rawCmd(v.placeSequence())
+		return v.emit(v.placeSequence())
 	}
 }
 
@@ -232,7 +232,7 @@ func panBy(cols float64, rows float64) func(*viewer) tea.Cmd {
 
 		v.vp.PanCells(cols, rows)
 
-		return rawCmd(v.placeSequence())
+		return v.emit(v.placeSequence())
 	}
 }
 

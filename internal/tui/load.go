@@ -1,6 +1,11 @@
 package tui
 
 import (
+	"context"
+	"fmt"
+	"slices"
+	"time"
+
 	tea "charm.land/bubbletea/v2"
 
 	"github.com/zigai/kiv/internal/kitty"
@@ -12,6 +17,10 @@ const (
 	maxDecodedImages   = 12
 	maxConcurrentLoads = 4
 	maxPrefetches      = 2
+
+	// Loads that finish sooner never show the loading text, so the image
+	// appears on a blank canvas without the text flashing first.
+	loadingDelay = 80 * time.Millisecond
 )
 
 type decodedEntry struct {
@@ -26,6 +35,10 @@ type imageLoadedMsg struct {
 	seq      uint64
 	prefetch bool
 }
+
+type showLoadingMsg struct{ seq int }
+
+type siblingsLoadedMsg struct{ paths []string }
 
 // showCurrent switches the canvas to the image at the current index, loading it
 // in the background when it is not decoded yet. A non-nil sync viewport carries
@@ -49,7 +62,29 @@ func (v *viewer) showCurrent(sync *viewport.State) tea.Cmd {
 	v.active = nil
 	v.loading = true
 
-	return tea.Batch(watch, v.clearCanvas(), v.startLoad(path, false))
+	return tea.Batch(watch, v.clearCanvas(), v.startLoad(path, false), v.delayLoadingText())
+}
+
+func (v *viewer) delayLoadingText() tea.Cmd {
+	if v.showLoading {
+		return nil
+	}
+
+	v.loadingSeq++
+	seq := v.loadingSeq
+
+	return tea.Tick(loadingDelay, func(time.Time) tea.Msg {
+		return showLoadingMsg{seq: seq}
+	})
+}
+
+func (v *viewer) handleShowLoading(msg showLoadingMsg) tea.Cmd {
+	if msg.seq == v.loadingSeq && v.loading {
+		v.showLoading = true
+		v.canvasText = true
+	}
+
+	return nil
 }
 
 func (v *viewer) startLoad(path string, prefetch bool) tea.Cmd {
@@ -68,12 +103,17 @@ func (v *viewer) startLoad(path string, prefetch bool) tea.Cmd {
 
 	ctx, seq, loader := v.ctx, v.loadSeq, v.loader
 	preloaded, isPreloaded := v.preloaded[path]
+	initial := v.takeInitialLoad(path)
 	needsPixels := v.protocol == kitty.ProtocolHalfblock
 	v.inFlight[path] = seq
 
 	return func() tea.Msg {
 		img, err := preloaded, error(nil)
-		if !isPreloaded {
+
+		switch {
+		case initial != nil:
+			img, err = awaitLoad(ctx, initial)
+		case !isPreloaded:
 			img, err = loader(ctx, path)
 		}
 
@@ -83,6 +123,45 @@ func (v *viewer) startLoad(path string, prefetch bool) tea.Cmd {
 		}
 
 		return imageLoadedMsg{path: path, img: img, err: err, seq: seq, prefetch: prefetch}
+	}
+}
+
+func (v *viewer) takeInitialLoad(path string) <-chan LoadResult {
+	initial := v.initialLoad
+	if initial == nil || path != v.initialPath {
+		return nil
+	}
+
+	v.initialLoad = nil
+
+	return initial
+}
+
+func (v *viewer) adoptFinishedLoad() {
+	select {
+	case result := <-v.initialLoad:
+		// startLoad reports the failure like any other.
+		if result.Err != nil {
+			ready := make(chan LoadResult, 1)
+			ready <- result
+
+			v.initialLoad = ready
+
+			return
+		}
+
+		v.initialLoad = nil
+		v.storeDecoded(v.initialPath, result.Image)
+	default:
+	}
+}
+
+func awaitLoad(ctx context.Context, load <-chan LoadResult) (*media.Image, error) {
+	select {
+	case result := <-load:
+		return result.Image, result.Err
+	case <-ctx.Done():
+		return nil, fmt.Errorf("wait for load: %w", ctx.Err())
 	}
 }
 
@@ -122,9 +201,11 @@ func (v *viewer) handleLoaded(msg imageLoadedMsg) tea.Cmd {
 func (v *viewer) display(img *media.Image) tea.Cmd {
 	path := v.currentPath()
 	reloaded := v.reloading
-	replacesText := v.active == nil
+	replacesText := v.canvasText
 
 	v.loading = false
+	v.showLoading = false
+	v.canvasText = false
 	v.reloading = false
 	v.active = img
 	v.vpPath = path
@@ -159,6 +240,8 @@ func (v *viewer) display(img *media.Image) tea.Cmd {
 func (v *viewer) failDisplay(err error) tea.Cmd {
 	v.active = nil
 	v.loading = false
+	v.showLoading = false
+	v.canvasText = true
 	v.reloading = false
 	v.pendingSync = nil
 	v.loadErr = err.Error()
@@ -190,6 +273,46 @@ func (v *viewer) reload() tea.Cmd {
 	v.reloading = true
 
 	return tea.Batch(remove, show)
+}
+
+func (v *viewer) waitForSiblings() tea.Cmd {
+	ctx, siblings := v.ctx, v.siblingsLoad
+	if siblings == nil {
+		return nil
+	}
+
+	v.siblingsLoad = nil
+
+	return func() tea.Msg {
+		select {
+		case paths, ok := <-siblings:
+			if !ok {
+				return nil
+			}
+
+			return siblingsLoadedMsg{paths: paths}
+		case <-ctx.Done():
+			return nil
+		}
+	}
+}
+
+func (v *viewer) handleSiblingsLoaded(msg siblingsLoadedMsg) tea.Cmd {
+	index := slices.Index(msg.paths, v.currentPath())
+	if len(v.paths) != 1 || len(msg.paths) < minCompareImages || index < 0 {
+		return nil
+	}
+
+	v.paths = msg.paths
+	v.index = index
+	v.compareIndex = defaultCompareIndex(index, len(v.paths))
+	v.compareSet = v.startCompare
+
+	if v.overlay == overlayPicker {
+		v.picker.refresh(v.paths)
+	}
+
+	return v.prefetchAdjacent()
 }
 
 func (v *viewer) prefetchAdjacent() tea.Cmd {

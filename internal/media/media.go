@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"image"
 	"image/png"
+	"io/fs"
 	"math"
 	"os"
 	"path/filepath"
@@ -37,10 +38,22 @@ type Image struct {
 	LoopCount   int         // total number of plays; 0 = infinite
 
 	decodeStill func() (image.Image, error)
+	loadPNG     func() ([]byte, error) // reads PNGBytes on first use
 
 	framePNGMu sync.Mutex // guards PNGBytes and Frames[i].PNGBytes
 	PNGBytes   []byte     // untransformed still PNG; Render fills it on first use, so read it there
 	Frames     []Frame    // set only for animated images
+}
+
+// LoadOptions tunes [LoadWithOptions].
+//
+//exhaustruct:optional
+type LoadOptions struct {
+	// LazyFilePNG reads only the headers and metadata chunks of a PNG file that
+	// needs no EXIF rotation. Its bytes are read when [Image.Render] or
+	// [Image.FrameImage] first needs them, and its pixel data is not checked
+	// until then.
+	LazyFilePNG bool
 }
 
 // Dimensions returns the pixel width and height after EXIF orientation. SVG
@@ -90,18 +103,41 @@ func DimensionsBytes(ctx context.Context, data []byte) (int, int, error) {
 // suitable for Kitty f=100 transmission. PNG files that need no EXIF rotation
 // keep their original bytes, and their pixels are decoded on first use.
 func Load(ctx context.Context, path string) (*Image, error) {
+	return LoadWithOptions(ctx, path, LoadOptions{})
+}
+
+// LoadWithOptions is [Load] tuned by opts.
+func LoadWithOptions(ctx context.Context, path string, opts LoadOptions) (*Image, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, fmt.Errorf("load %q: %w", path, err)
 	}
 
-	src, err := readSource(path)
+	f, err := os.Open(path)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("read %q: %w", path, err)
 	}
+	defer func() { _ = f.Close() }()
 
-	info, err := os.Stat(path)
+	info, err := f.Stat()
 	if err != nil {
 		return nil, fmt.Errorf("stat %q: %w", path, err)
+	}
+
+	if opts.LazyFilePNG && info.Mode().IsRegular() && info.Size() >= minPNGFileSize {
+		if img, ok := lazyPNGFile(f, path, info); ok {
+			return img, nil
+		}
+	}
+
+	// The size is a hint: the file may change, and special files report none.
+	buf := bytes.NewBuffer(make([]byte, 0, max(info.Size(), 0)+bytes.MinRead))
+	if _, err := buf.ReadFrom(f); err != nil {
+		return nil, fmt.Errorf("read %q: %w", path, err)
+	}
+
+	src, err := fileSource(path, buf.Bytes())
+	if err != nil {
+		return nil, err
 	}
 
 	img, err := src.load(ctx, path)
@@ -170,6 +206,10 @@ func readSource(path string) (source, error) {
 		return source{}, fmt.Errorf("read %q: %w", path, err)
 	}
 
+	return fileSource(path, data)
+}
+
+func fileSource(path string, data []byte) (source, error) {
 	src, err := newSource(path, data)
 	if err != nil {
 		return source{}, err
@@ -193,9 +233,10 @@ func (s source) load(ctx context.Context, displayPath string) (*Image, error) {
 		return nil, fmt.Errorf("decode image %q: %w", displayPath, err)
 	}
 
-	hasAlpha := !isOpaque(pic.still) || slices.ContainsFunc(pic.frames, func(f Frame) bool {
-		return !isOpaque(f.Image)
-	})
+	hasAlpha := (!pic.opaque && !isOpaque(pic.still)) ||
+		slices.ContainsFunc(pic.frames, func(f Frame) bool {
+			return !isOpaque(f.Image)
+		})
 	bounds := pic.still.Bounds()
 
 	return &Image{
@@ -213,6 +254,7 @@ func (s source) load(ctx context.Context, displayPath string) (*Image, error) {
 		Frames:      pic.frames,
 		LoopCount:   pic.loopCount,
 		decodeStill: nil,
+		loadPNG:     nil,
 		framePNGMu:  sync.Mutex{},
 	}, nil
 }
@@ -222,14 +264,14 @@ func (s source) lazyPNG(displayPath string) (*Image, bool) {
 		return nil, false
 	}
 
-	exif := ParseEXIF(s.data)
-	if !orientationTransform(exif.Orientation).IsIdentity() {
+	// Damaged or unusual files get a full decode, so errors still surface here.
+	info, meta, ok := inspectPNG(s.data)
+	if !ok {
 		return nil, false
 	}
 
-	// Damaged or unusual files get a full decode, so errors still surface here.
-	info, ok := inspectPNG(s.data)
-	if !ok {
+	exif := parseEXIFBlock(meta.exif)
+	if !orientationTransform(exif.Orientation).IsIdentity() {
 		return nil, false
 	}
 
@@ -247,9 +289,58 @@ func (s source) lazyPNG(displayPath string) (*Image, bool) {
 		SourceImage: nil,
 		Frames:      nil,
 		LoopCount:   0,
-		decodeStill: lazyPNGDecoder(s.data),
+		decodeStill: lazyPNGDecoder(func() ([]byte, error) { return s.data, nil }),
+		loadPNG:     nil,
 		framePNGMu:  sync.Mutex{},
 	}, true
+}
+
+func lazyPNGFile(f *os.File, path string, info fs.FileInfo) (*Image, bool) {
+	// Damaged or unusual files fall back to the whole-file path, which reports
+	// their errors.
+	header, meta, ok := inspectPNGFile(f, info.Size())
+	if !ok {
+		return nil, false
+	}
+
+	exif := parseEXIFBlock(meta.exif)
+	if !orientationTransform(exif.Orientation).IsIdentity() {
+		return nil, false
+	}
+
+	absPath, err := filepath.Abs(path)
+	if err != nil {
+		return nil, false
+	}
+
+	img := &Image{
+		Path:        path,
+		Width:       header.width,
+		Height:      header.height,
+		Format:      formatPNG,
+		FileSize:    info.Size(),
+		ModTime:     info.ModTime(),
+		ColorModel:  header.colorModel,
+		HasAlpha:    header.hasAlpha,
+		EXIF:        exif,
+		PNGBytes:    nil,
+		SourceImage: nil,
+		Frames:      nil,
+		LoopCount:   0,
+		decodeStill: nil,
+		loadPNG: sync.OnceValues(func() ([]byte, error) {
+			data, err := os.ReadFile(absPath)
+			if err != nil {
+				return nil, fmt.Errorf("read %q: %w", path, err)
+			}
+
+			return data, nil
+		}),
+		framePNGMu: sync.Mutex{},
+	}
+	img.decodeStill = lazyPNGDecoder(img.stillPNG)
+
+	return img, true
 }
 
 func (s source) thumbnail(ctx context.Context, maxDim int) (int, int, []byte, error) {
@@ -270,7 +361,7 @@ func (s source) thumbnail(ctx context.Context, maxDim int) (int, int, []byte, er
 		scale := float64(maxDim) / float64(longest)
 		dstW := max(1, int(math.Round(float64(origW)*scale)))
 		dstH := max(1, int(math.Round(float64(origH)*scale)))
-		out = downscaleThumbnail(out, dstW, dstH)
+		out = downscaleThumbnail(out, pic.opaque || isOpaque(out), dstW, dstH)
 	}
 
 	pngBytes, err := encodePNG(out, png.DefaultCompression)

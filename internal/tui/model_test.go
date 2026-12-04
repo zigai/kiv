@@ -31,9 +31,10 @@ import (
 )
 
 const (
-	paintWait  = 25 * time.Millisecond
-	gifDelay   = 2 * time.Second
-	statusWait = 3 * time.Second
+	paintWait   = 25 * time.Millisecond
+	loadingWait = 80 * time.Millisecond
+	gifDelay    = 2 * time.Second
+	statusWait  = 3 * time.Second
 )
 
 var (
@@ -45,10 +46,13 @@ var (
 	placementID   = regexp.MustCompile(`a=p,i=(\d+),`)
 	fileUpload    = regexp.MustCompile(`a=t,f=100,t=f,i=\d+,q=2;([^\x1b]*)`)
 	sharedUpload  = regexp.MustCompile(`a=t,f=32,s=(\d+),v=(\d+),t=s,i=\d+,q=2;([^\x1b]*)`)
+
+	galleryPosition = regexp.MustCompile(`\d+/\d+`)
 )
 
 // session drives a model the way Bubble Tea does, running commands in
-// goroutines on the synthetic clock of a synctest bubble.
+// goroutines on the synthetic clock of a synctest bubble. Like kiv's runner, it
+// reports each frame as flushed once the model waits for that.
 type session struct {
 	model tea.Model
 	inbox chan tea.Msg
@@ -106,6 +110,10 @@ func (s *session) handle(msg tea.Msg) {
 
 		s.model, cmd = s.model.Update(msg)
 		s.run(cmd)
+
+		if model, ok := s.model.(tui.Model); ok && model.NeedsPaint() {
+			s.handle(tui.FrameFlushedMsg{})
+		}
 	}
 }
 
@@ -669,6 +677,32 @@ func TestDroppedSharedMemoryUploadsAreRemoved(t *testing.T) {
 			}
 		})
 	})
+
+	t.Run("closed while converting", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			gate := make(chan struct{})
+			opts := slowOptions(t, func() { <-gate })
+			opts.LocalTransport = true
+
+			// Opaque pixels go to shared memory without being composited first.
+			img, err := opts.Loader(t.Context(), "wide.png")
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			img.HasAlpha = false
+
+			s := newBubbleSession(t, opts)
+			s.resize(80, 30)
+			s.close()
+			close(gate)
+			s.settle()
+
+			if files := sharedFiles(t); len(files) != 0 {
+				t.Fatalf("shared memory left behind: %v", files)
+			}
+		})
+	})
 }
 
 func TestHalfblockDecodesPixelsWhileLoading(t *testing.T) {
@@ -848,6 +882,8 @@ func TestLoadingIsAsyncAndPrefetchesNeighbors(t *testing.T) {
 		}
 
 		requireMissing(t, s.resize(80, 30), "a=t", "a=p")
+		requireMissing(t, s.screen(), "loading…")
+		s.advance(loadingWait)
 		requireContains(t, s.screen(), "loading…")
 
 		if got := drain(); !slices.Equal(got, []string{"img01.png"}) {
@@ -1721,5 +1757,222 @@ func TestHostileFileNameCannotInjectSequences(t *testing.T) {
 				t.Fatalf("view has %d rows after %q, want 24", rows, key)
 			}
 		}
+	})
+}
+
+func TestKnownSizeStartsBeforeFirstResize(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var written strings.Builder
+
+		opts := galleryOptions(1)
+		opts.Width, opts.Height = 80, 30
+		opts.WriteRaw = func(seq string) { written.WriteString(seq) }
+		s := newBubbleSession(t, opts)
+		s.run(s.model.Init())
+		s.advance(paintWait)
+		requireContains(t, s.footer(), "200×200")
+
+		// Images sent before the alternate screen would land on the main one.
+		if written.Len() != 0 {
+			t.Fatalf("wrote %q before the alternate screen", written.String())
+		}
+
+		s.handle(tui.AltScreenEnteredMsg{})
+		requireContains(t, written.String(), "a=t,f=100,i=1", "a=p,i=1")
+
+		written.Reset()
+		s.resize(80, 30)
+
+		if written.Len() != 0 {
+			t.Fatalf("the unchanged size redrew %q", written.String())
+		}
+
+		s.resize(100, 30)
+		requireContains(t, written.String(), "a=p,i=1")
+	})
+}
+
+func TestQuitFastClearsImagesFirst(t *testing.T) {
+	for _, test := range []struct {
+		name    string
+		painted bool
+		want    []string
+	}{
+		{"painted", true, []string{kitty.DeleteAll(kitty.FramingDirect), "quit"}},
+		{"before the alternate screen", false, []string{"quit"}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				var events []string
+
+				opts := galleryOptions(1)
+				opts.Width, opts.Height = 80, 30
+				opts.WriteRaw = func(seq string) { events = append(events, seq) }
+				opts.QuitFast = func() { events = append(events, "quit") }
+				s := newBubbleSession(t, opts)
+				s.run(s.model.Init())
+				s.settle()
+
+				if test.painted {
+					s.handle(tui.AltScreenEnteredMsg{})
+				}
+
+				events = nil
+
+				s.press("q")
+
+				if !slices.Equal(events, test.want) || s.quit {
+					t.Fatalf("events = %q, tea.Quit = %t, want %q", events, s.quit, test.want)
+				}
+			})
+		})
+	}
+}
+
+func TestInitialLoadIsNotRepeated(t *testing.T) {
+	ready := &media.Image{Width: 300, Height: 100, Format: "PNG", PNGBytes: []byte("png")}
+
+	for _, test := range []struct {
+		name    string
+		pending bool
+		result  tui.LoadResult
+		want    string
+	}{
+		{"finished", false, tui.LoadResult{Image: ready}, "300×100"},
+		{"running", true, tui.LoadResult{Image: ready}, "300×100"},
+		{"failed", false, tui.LoadResult{Err: errLoad}, "load failed: broken file"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				opts := galleryOptions(2)
+				load := opts.Loader
+				loads := make(chan string, 8)
+				opts.Loader = func(ctx context.Context, path string) (*media.Image, error) {
+					loads <- filepath.Base(path)
+
+					return load(ctx, path)
+				}
+
+				initial := make(chan tui.LoadResult, 1)
+				opts.InitialLoad = initial
+				opts.Width, opts.Height = 80, 30
+
+				if !test.pending {
+					initial <- test.result
+				}
+
+				s := newBubbleSession(t, opts)
+				s.run(s.model.Init())
+
+				if test.pending {
+					s.settle()
+					requireMissing(t, s.screen(), test.want)
+
+					initial <- test.result
+				}
+
+				s.settle()
+				requireContains(t, s.screen(), test.want)
+
+				close(loads)
+
+				for path := range loads {
+					if path == "img01.png" {
+						t.Fatal("loaded the initial image again")
+					}
+				}
+			})
+		})
+	}
+}
+
+func TestSiblingsJoinSingleImage(t *testing.T) {
+	gallery := galleryOptions(3).Paths
+
+	for _, test := range []struct {
+		name     string
+		siblings []string
+		closed   bool
+		want     string
+	}{
+		{"gallery", gallery, false, "2/3"},
+		{"discovery canceled", nil, true, ""},
+		{"image missing from gallery", []string{gallery[0], gallery[2]}, false, ""},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				opts := galleryOptions(3)
+				opts.Paths = gallery[1:2]
+				siblings := make(chan []string, 1)
+				opts.SiblingsLoad = siblings
+				s := newBubbleSession(t, opts)
+				s.run(s.model.Init())
+				s.resize(80, 30)
+
+				if test.closed {
+					close(siblings)
+				} else {
+					siblings <- test.siblings
+				}
+
+				s.settle()
+				requireContains(t, s.footer(), "img02.png")
+
+				if got := galleryPosition.FindString(s.footer()); got != test.want {
+					t.Fatalf("gallery position = %q, want %q", got, test.want)
+				}
+			})
+		})
+	}
+
+	t.Run("prefetches and arms compare", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			opts := galleryOptions(3)
+			opts.Paths = gallery[1:2]
+			opts.StartCompare = true
+			siblings := make(chan []string, 1)
+			opts.SiblingsLoad = siblings
+			s := newBubbleSession(t, opts)
+			s.run(s.model.Init())
+			s.resize(80, 30)
+
+			siblings <- gallery
+
+			s.settle()
+
+			// Both neighbors are decoded, so stepping shows them at once.
+			s.raw.Reset()
+			s.handle(keyPress("]"))
+			s.settle()
+			requireContains(t, s.raw.String(), "a=p,i=2")
+			requireContains(t, s.footer(), "3/3")
+
+			// The armed anchor is the image before the one the viewer started on.
+			s.press("space")
+			requireContains(t, s.footer(), "img01.png", "1/3")
+		})
+	})
+}
+
+func TestFastLoadNeedsNoLoadingText(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		opts := galleryOptions(1)
+		load := opts.Loader
+		opts.Loader = func(ctx context.Context, path string) (*media.Image, error) {
+			time.Sleep(loadingWait / 2)
+
+			return load(ctx, path)
+		}
+		s := newBubbleSession(t, opts)
+		s.resize(80, 30)
+		s.advance(time.Second)
+
+		s.raw.Reset()
+		s.handle(keyPress("ctrl+r"))
+		s.settle()
+		requireMissing(t, s.screen(), "loading…")
+
+		// The canvas stayed blank, so the image goes up as soon as it is ready.
+		requireContains(t, s.raw.String()+s.advance(loadingWait/2+time.Millisecond), "a=p,i=2")
 	})
 }

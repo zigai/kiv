@@ -41,10 +41,9 @@ type boxScaler struct {
 	sum     func(pix []uint8) colorSums
 }
 
-func downscaleThumbnail(src image.Image, dstW int, dstH int) image.Image {
+func downscaleThumbnail(src image.Image, opaqueSrc bool, dstW int, dstH int) image.Image {
 	bounds := src.Bounds()
 	rect := image.Rect(0, 0, dstW, dstH)
-	opaqueSrc := isOpaque(src)
 
 	scaler := boxScaler{
 		columns: makeBoxes(bounds.Dx(), dstW),

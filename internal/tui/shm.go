@@ -1,32 +1,24 @@
 package tui
 
 import (
-	"encoding/base64"
 	"errors"
 	"fmt"
 	"image"
 	"os"
-	"path/filepath"
-	"strings"
 	"sync"
 
 	"github.com/zigai/kiv/internal/kitty"
 )
 
-const shmDir = "/dev/shm"
-
-var (
-	errSharedPixelsClosed = errors.New("viewer is closed")
-	errUploadSequence     = errors.New("unexpected shared memory upload sequence")
-)
+var errSharedPixelsClosed = errors.New("viewer is closed")
 
 // sharedPixels tracks the shared memory objects handed to the terminal, which
 // unlinks an object only once it has read the upload that names it.
 //
 //exhaustruct:optional
 type sharedPixels struct {
-	// createMu is held for reading while an object is created, so that close can
-	// wait for creations in progress without stalling anything else.
+	// createMu is held for reading while an object is named, so that close can
+	// wait for names in progress without stalling anything else.
 	createMu sync.RWMutex
 	closed   bool
 
@@ -35,6 +27,15 @@ type sharedPixels struct {
 }
 
 func (s *sharedPixels) upload(id uint32, img image.Image) (frameUpload, error) {
+	// The conversion runs unlocked so that close never waits for it. An object
+	// that is never published has no name, so closing it frees it.
+	prepared, err := kitty.PrepareShmRGBA(img)
+	if err != nil {
+		return frameUpload{}, fmt.Errorf("share pixels: %w", err)
+	}
+
+	defer func() { _ = prepared.Close() }()
+
 	s.createMu.RLock()
 	defer s.createMu.RUnlock()
 
@@ -42,14 +43,9 @@ func (s *sharedPixels) upload(id uint32, img image.Image) (frameUpload, error) {
 		return frameUpload{}, errSharedPixelsClosed
 	}
 
-	seq, err := kitty.UploadShmRGBA(id, img)
+	seq, path, err := prepared.Publish(id)
 	if err != nil {
 		return frameUpload{}, fmt.Errorf("share pixels: %w", err)
-	}
-
-	path, err := sharedPixelsPath(seq)
-	if err != nil {
-		return frameUpload{}, err
 	}
 
 	s.track(path)
@@ -96,15 +92,4 @@ func (s *sharedPixels) close() {
 	}
 
 	clear(s.paths)
-}
-
-func sharedPixelsPath(seq string) (string, error) {
-	_, payload, _ := strings.Cut(seq, ";")
-
-	name, err := base64.StdEncoding.DecodeString(strings.TrimSuffix(payload, "\x1b\\"))
-	if err != nil || len(name) == 0 {
-		return "", fmt.Errorf("%w %q", errUploadSequence, seq)
-	}
-
-	return filepath.Join(shmDir, string(name)), nil
 }

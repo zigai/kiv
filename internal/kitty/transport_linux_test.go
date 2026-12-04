@@ -3,6 +3,7 @@ package kitty_test
 import (
 	"bytes"
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"image"
 	"image/color"
@@ -49,11 +50,17 @@ func openPTY(t *testing.T) (*os.File, *os.File) {
 	return master, terminal
 }
 
-func readProbeObject(master *os.File) ([]byte, error) {
+const (
+	graphicsProbe = "\x1b_Gi=31,s=1,v=1,a=q,t=d,f=24;AAAA\x1b\\"
+	localProbe    = "\x1b_Gi=32,f=32,s=1,v=1,t=s,a=q;"
+	deviceAttrs   = "\x1b[c"
+)
+
+func readQuery(master *os.File) ([]byte, error) {
 	var query []byte
 
 	buf := make([]byte, 256)
-	for !bytes.HasSuffix(query, []byte("\x1b[c")) {
+	for !bytes.HasSuffix(query, []byte(deviceAttrs)) {
 		n, err := master.Read(buf)
 		if err != nil {
 			return nil, err
@@ -62,12 +69,24 @@ func readProbeObject(master *os.File) ([]byte, error) {
 		query = append(query, buf[:n]...)
 	}
 
-	encoded, found := bytes.CutPrefix(query, []byte("\x1b_Gi=32,f=32,s=1,v=1,t=s,a=q;"))
+	return query, nil
+}
+
+func readProbeObject(master *os.File, prefix string) ([]byte, error) {
+	query, err := readQuery(master)
+	if err != nil {
+		return nil, err
+	}
+
+	encoded, found := bytes.CutPrefix(query, []byte(prefix+localProbe))
 	if !found {
 		return nil, fmt.Errorf("unexpected query %q", query)
 	}
 
-	encoded = bytes.TrimSuffix(encoded, []byte("\x1b\\\x1b[c"))
+	encoded, found = bytes.CutSuffix(encoded, []byte("\x1b\\"+deviceAttrs))
+	if !found || bytes.ContainsRune(encoded, 0x1b) {
+		return nil, fmt.Errorf("unexpected query %q", query)
+	}
 
 	name, err := base64.StdEncoding.DecodeString(string(encoded))
 	if err != nil {
@@ -77,24 +96,42 @@ func readProbeObject(master *os.File) ([]byte, error) {
 	return os.ReadFile(filepath.Join("/dev/shm", string(name)))
 }
 
+func serveProbe(master *os.File, prefix string, reply string) <-chan error {
+	served := make(chan error, 1)
+
+	go func() {
+		pixel, err := readProbeObject(master, prefix)
+		if err == nil && !bytes.Equal(pixel, make([]byte, 4)) {
+			err = fmt.Errorf("probe object holds %v, want 4 zero bytes", pixel)
+		}
+
+		_, _ = master.WriteString(reply)
+		served <- err
+	}()
+
+	return served
+}
+
+func requireNoQuery(t *testing.T, master *os.File) {
+	t.Helper()
+
+	fds := []unix.PollFd{{Fd: int32(master.Fd()), Events: unix.POLLIN}}
+
+	n, err := unix.Poll(fds, 50)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if n != 0 {
+		query, _ := readQuery(master)
+		t.Errorf("terminal received %q, want nothing", query)
+	}
+}
+
 func uploadedPixels(t *testing.T, img image.Image) []byte {
 	t.Helper()
 
-	seq, err := kitty.UploadShmRGBA(5, img)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	_, payload, _ := strings.Cut(seq, ";")
-
-	name, err := base64.StdEncoding.DecodeString(strings.TrimSuffix(payload, "\x1b\\"))
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	path := "/dev/shm" + string(name)
-
-	t.Cleanup(func() { _ = os.Remove(path) })
+	_, path := publishShm(t, img)
 
 	pixels, err := os.ReadFile(path)
 	if err != nil {
@@ -129,7 +166,7 @@ func fillRandom(buffers ...[]byte) {
 	}
 }
 
-func TestUploadShmRGBAMatchesStdlibYCbCr(t *testing.T) {
+func TestPrepareShmRGBAMatchesStdlibYCbCr(t *testing.T) {
 	ratios := []image.YCbCrSubsampleRatio{
 		image.YCbCrSubsampleRatio444,
 		image.YCbCrSubsampleRatio422,
@@ -181,7 +218,7 @@ func TestUploadShmRGBAMatchesStdlibYCbCr(t *testing.T) {
 	}
 }
 
-func TestUploadShmRGBAConvertsEveryYCbCrColor(t *testing.T) {
+func TestPrepareShmRGBAConvertsEveryYCbCrColor(t *testing.T) {
 	const side = 256
 
 	src := image.NewYCbCr(image.Rect(0, 0, side, side), image.YCbCrSubsampleRatio444)
@@ -203,7 +240,7 @@ func TestUploadShmRGBAConvertsEveryYCbCrColor(t *testing.T) {
 	}
 }
 
-func TestUploadShmRGBAMatchesStdlibDraw(t *testing.T) {
+func TestPrepareShmRGBAMatchesStdlibDraw(t *testing.T) {
 	bounds := image.Rect(-2, 3, 31, 26)
 	crop := image.Rect(1, 5, 18, 18)
 
@@ -265,7 +302,51 @@ func TestUploadShmRGBAMatchesStdlibDraw(t *testing.T) {
 	}
 }
 
-func TestProbeLocalTransportFollowsTerminalReply(t *testing.T) {
+func TestProbeTerminalAutoAsksOnce(t *testing.T) {
+	tests := []struct {
+		name  string
+		reply string
+		want  kitty.TerminalCaps
+	}{
+		{
+			"kitty with shared memory",
+			"\x1b_Gi=31;OK\x1b\\\x1b_Gi=32;OK\x1b\\\x1b[?62;c",
+			kitty.TerminalCaps{Protocol: kitty.ProtocolKitty, LocalTransport: true},
+		},
+		{
+			"kitty without shared memory",
+			"\x1b_Gi=31;OK\x1b\\\x1b_Gi=32;EBADF:missing\x1b\\\x1b[?62;c",
+			kitty.TerminalCaps{Protocol: kitty.ProtocolKitty, LocalTransport: false},
+		},
+		{
+			"terminal ignores graphics",
+			"\x1b[?62;c",
+			kitty.TerminalCaps{Protocol: kitty.ProtocolHalfblock, LocalTransport: false},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			clearRemoteEnv(t)
+
+			master, terminal := openPTY(t)
+			served := serveProbe(master, graphicsProbe, tt.reply)
+
+			got := kitty.ProbeTerminal(int(terminal.Fd()), kitty.ProtocolAuto, kitty.FramingDirect)
+			if got != tt.want {
+				t.Errorf("got %+v, want %+v", got, tt.want)
+			}
+
+			if err := <-served; err != nil {
+				t.Error(err)
+			}
+
+			requireNoQuery(t, master)
+			requireNoProbeFiles(t)
+		})
+	}
+}
+
+func TestProbeTerminalKittyProbesOnlyLocalTransport(t *testing.T) {
 	tests := []struct {
 		name  string
 		reply string
@@ -280,20 +361,13 @@ func TestProbeLocalTransportFollowsTerminalReply(t *testing.T) {
 			clearRemoteEnv(t)
 
 			master, terminal := openPTY(t)
-			served := make(chan error, 1)
+			served := serveProbe(master, "", tt.reply)
 
-			go func() {
-				pixel, err := readProbeObject(master)
-				if err == nil && len(pixel) != 4 {
-					err = fmt.Errorf("probe object holds %d bytes, want 4", len(pixel))
-				}
+			got := kitty.ProbeTerminal(int(terminal.Fd()), kitty.ProtocolKitty, kitty.FramingDirect)
+			want := kitty.TerminalCaps{Protocol: kitty.ProtocolKitty, LocalTransport: tt.want}
 
-				_, _ = master.WriteString(tt.reply)
-				served <- err
-			}()
-
-			if got := kitty.ProbeLocalTransport(int(terminal.Fd())); got != tt.want {
-				t.Errorf("got %t, want %t", got, tt.want)
+			if got != want {
+				t.Errorf("got %+v, want %+v", got, want)
 			}
 
 			if err := <-served; err != nil {
@@ -303,4 +377,189 @@ func TestProbeLocalTransportFollowsTerminalReply(t *testing.T) {
 			requireNoProbeFiles(t)
 		})
 	}
+}
+
+func TestProbeTerminalSkipsQuery(t *testing.T) {
+	kittyCaps := kitty.TerminalCaps{Protocol: kitty.ProtocolKitty, LocalTransport: false}
+	tests := []struct {
+		name      string
+		tmux      string
+		requested kitty.Protocol
+		framing   kitty.Framing
+		want      kitty.TerminalCaps
+	}{
+		{
+			"halfblock", "", kitty.ProtocolHalfblock, kitty.FramingDirect,
+			kitty.TerminalCaps{Protocol: kitty.ProtocolHalfblock, LocalTransport: false},
+		},
+		{
+			"kitty through passthrough",
+			"",
+			kitty.ProtocolKitty,
+			kitty.FramingTmuxPassthrough,
+			kittyCaps,
+		},
+		{
+			"kitty in native tmux",
+			"/run/example,1,0",
+			kitty.ProtocolKitty,
+			kitty.FramingDirect,
+			kittyCaps,
+		},
+		{
+			"auto in native tmux",
+			"/run/example,1,0",
+			kitty.ProtocolAuto,
+			kitty.FramingDirect,
+			kittyCaps,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			clearRemoteEnv(t)
+			t.Setenv("TMUX", tt.tmux)
+
+			master, terminal := openPTY(t)
+
+			if got := kitty.ProbeTerminal(
+				int(terminal.Fd()),
+				tt.requested,
+				tt.framing,
+			); got != tt.want {
+				t.Errorf("got %+v, want %+v", got, tt.want)
+			}
+
+			requireNoQuery(t, master)
+		})
+	}
+}
+
+func imageObjects(t *testing.T) []string {
+	t.Helper()
+
+	names, err := filepath.Glob(fmt.Sprintf("/dev/shm/kiv-%d-*", os.Getpid()))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return names
+}
+
+func TestPreparedShmStaysUnnamedUntilPublished(t *testing.T) {
+	before := imageObjects(t)
+
+	prepared, err := kitty.PrepareShmRGBA(image.NewNRGBA(image.Rect(0, 0, 64, 64)))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if after := imageObjects(t); len(after) != len(before) {
+		t.Errorf("prepared object is visible: %v", after)
+	}
+
+	for range 2 {
+		if err := prepared.Close(); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	if after := imageObjects(t); len(after) != len(before) {
+		t.Errorf("closed object is visible: %v", after)
+	}
+
+	if _, _, err := prepared.Publish(1); !errors.Is(err, kitty.ErrInvalidUpload) {
+		t.Errorf("publish after close: got %v, want ErrInvalidUpload", err)
+	}
+}
+
+func TestPreparedShmPublishNamesPixels(t *testing.T) {
+	img := &image.NRGBA{
+		Pix:    []byte{1, 2, 3, 4, 5, 6, 7, 0, 9, 10, 11, 255},
+		Stride: 12,
+		Rect:   image.Rect(0, 0, 3, 1),
+	}
+
+	prepared, err := kitty.PrepareShmRGBA(img)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	t.Cleanup(func() { _ = prepared.Close() })
+
+	seq, path, err := prepared.Publish(7)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	t.Cleanup(func() { _ = os.Remove(path) })
+
+	name, found := strings.CutPrefix(path, "/dev/shm")
+	if !found {
+		t.Fatalf("path %q is outside /dev/shm", path)
+	}
+
+	want := fmt.Sprintf(
+		"\x1b_Ga=t,f=32,s=3,v=1,t=s,i=7,q=2;%s\x1b\\",
+		base64.StdEncoding.EncodeToString([]byte(name)),
+	)
+	if seq != want {
+		t.Errorf("seq = %q, want %q", seq, want)
+	}
+
+	got, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if !bytes.Equal(got, img.Pix) {
+		t.Errorf("pixels = %v, want %v", got, img.Pix)
+	}
+
+	if _, _, err := prepared.Publish(7); !errors.Is(err, kitty.ErrInvalidUpload) {
+		t.Errorf("second publish: got %v, want ErrInvalidUpload", err)
+	}
+
+	if err := prepared.Close(); err != nil {
+		t.Errorf("close after publish: %v", err)
+	}
+}
+
+func TestPreparedShmRejectsInvalidUploads(t *testing.T) {
+	for name, img := range map[string]image.Image{
+		"nil image":   nil,
+		"zero width":  image.NewNRGBA(image.Rect(0, 0, 0, 4)),
+		"zero height": image.NewNRGBA(image.Rect(0, 0, 4, 0)),
+	} {
+		t.Run(name, func(t *testing.T) {
+			prepared, err := kitty.PrepareShmRGBA(img)
+			if prepared != nil || !errors.Is(err, kitty.ErrInvalidUpload) {
+				t.Errorf("got %v, %v", prepared, err)
+			}
+		})
+	}
+
+	t.Run("zero id", func(t *testing.T) {
+		before := imageObjects(t)
+
+		prepared, err := kitty.PrepareShmRGBA(image.NewNRGBA(image.Rect(0, 0, 1, 1)))
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		t.Cleanup(func() { _ = prepared.Close() })
+
+		if _, _, err := prepared.Publish(0); !errors.Is(err, kitty.ErrInvalidUpload) {
+			t.Errorf("got %v, want ErrInvalidUpload", err)
+		}
+
+		if after := imageObjects(t); len(after) != len(before) {
+			t.Errorf("rejected publish named the object: %v", after)
+		}
+
+		if _, path, err := prepared.Publish(1); err != nil {
+			t.Errorf("publish after rejected id: %v", err)
+		} else {
+			_ = os.Remove(path)
+		}
+	})
 }

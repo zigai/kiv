@@ -61,7 +61,46 @@ type Options struct {
 	ClipboardCopy    func(context.Context, []byte) error
 	Trasher          func(context.Context, string) error
 	Watcher          *sys.Watcher // created on demand when nil; a given watcher is not closed
+
+	// Width and Height are the terminal size in cells. When both are set, the
+	// session starts without waiting for the first tea.WindowSizeMsg.
+	Width  int
+	Height int
+
+	// WriteRaw writes escape sequences to the terminal at once, serialized with
+	// the program's output. Without it, they go through tea.Raw and images wait
+	// for a timer to be placed. With it, no image is placed before the program
+	// sends AltScreenEnteredMsg, and later ones wait for FrameFlushedMsg.
+	WriteRaw func(string)
+
+	// QuitFast ends the program in place of tea.Quit. The session writes its
+	// cleanup with WriteRaw first, so set both or neither.
+	QuitFast func()
+
+	// InitialLoad delivers the image at InitialIndex from a load that is
+	// already running, which the session uses instead of loading it again.
+	InitialLoad <-chan LoadResult
+
+	// SiblingsLoad delivers the gallery of a single image in Paths. The gallery
+	// replaces Paths if it holds that image. A closed channel leaves Paths alone.
+	SiblingsLoad <-chan []string
 }
+
+// LoadResult is the outcome of loading an image.
+//
+//exhaustruct:optional
+type LoadResult struct {
+	Image *media.Image
+	Err   error
+}
+
+// AltScreenEnteredMsg reports that the program has written the switch to the
+// alternate screen, along with the first frame drawn on it, to the terminal.
+type AltScreenEnteredMsg struct{}
+
+// FrameFlushedMsg reports that the program has written the frame that View
+// last returned to the terminal. Send it while [Model.NeedsPaint] reports true.
+type FrameFlushedMsg struct{}
 
 // Model implements tea.Model for the interactive image viewer. Copies share the
 // same session state.
@@ -97,7 +136,9 @@ type viewer struct {
 
 	startNative      bool
 	startWatch       bool
+	startCompare     bool
 	started          bool
+	awaitSizeEcho    bool // the program has yet to report the size the session started with
 	quitting         bool
 	protocol         kitty.Protocol
 	protocolFallback bool
@@ -115,6 +156,12 @@ type viewer struct {
 	opener        func(context.Context, string) error
 	clipboardCopy func(context.Context, []byte) error
 	trasher       func(context.Context, string) error
+	writeRaw      func(string)
+	quitFast      func()
+
+	initialLoad  <-chan LoadResult
+	initialPath  string
+	siblingsLoad <-chan []string
 
 	preloaded   map[string]*media.Image
 	decoded     map[string]*decodedEntry
@@ -133,10 +180,14 @@ type viewer struct {
 	paintSeq     int
 	paintPending bool
 	painted      bool // the alternate screen is up
+	altReported  bool // painted waits for AltScreenEnteredMsg instead of a paint
 	halfblock    halfblockCache
 
 	active      *media.Image // displayed image; nil while loading or after an error
 	loading     bool
+	showLoading bool // the load took long enough to show that it is running
+	loadingSeq  int
+	canvasText  bool // the canvas showed text that an image must not be placed over
 	reloading   bool
 	loadErr     string
 	vp          viewport.State
@@ -190,6 +241,7 @@ func NewModel(ctx context.Context, opts Options) Model {
 		bg:               opts.StartBackground,
 		startNative:      opts.StartNative,
 		startWatch:       opts.StartWatch,
+		startCompare:     opts.StartCompare,
 		protocol:         opts.Protocol,
 		protocolFallback: opts.ProtocolFallback,
 		framing:          opts.Framing,
@@ -203,6 +255,10 @@ func NewModel(ctx context.Context, opts Options) Model {
 		opener:           opts.Opener,
 		clipboardCopy:    opts.ClipboardCopy,
 		trasher:          opts.Trasher,
+		writeRaw:         opts.WriteRaw,
+		altReported:      opts.WriteRaw != nil,
+		quitFast:         opts.QuitFast,
+		siblingsLoad:     opts.SiblingsLoad,
 		preloaded:        maps.Clone(opts.Preloaded),
 		decoded:          make(map[string]*decodedEntry),
 		inFlight:         make(map[string]uint64),
@@ -217,11 +273,35 @@ func NewModel(ctx context.Context, opts Options) Model {
 	}
 	v.applyDefaults()
 
+	if opts.Width > 0 && opts.Height > 0 {
+		v.width, v.height = opts.Width, opts.Height
+		v.started = true
+		v.awaitSizeEcho = true
+	}
+
+	if opts.InitialLoad != nil {
+		v.initialLoad = opts.InitialLoad
+		v.initialPath = v.currentPath()
+
+		// Half-block views decode pixels before display, which must not happen
+		// on the UI goroutine, so startLoad receives their image instead.
+		if v.protocol != kitty.ProtocolHalfblock {
+			v.adoptFinishedLoad()
+		}
+	}
+
 	return Model{viewer: v}
 }
 
 func (m Model) Init() tea.Cmd {
-	return nil
+	v := m.viewer
+	cmds := []tea.Cmd{v.waitForSiblings()}
+
+	if v.started {
+		cmds = append(cmds, v.schedulePaint(), v.start())
+	}
+
+	return tea.Batch(cmds...)
 }
 
 func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
@@ -252,6 +332,17 @@ func (m Model) MarkedPaths() []string {
 	}
 
 	return marked
+}
+
+// NeedsPaint reports whether an image waits for [FrameFlushedMsg], which only
+// happens when [Options.WriteRaw] is set.
+func (m Model) NeedsPaint() bool {
+	return m.viewer.writeRaw != nil && m.viewer.paintPending
+}
+
+// Quitting reports whether the user ended the session.
+func (m Model) Quitting() bool {
+	return m.viewer.quitting
 }
 
 // Close cancels background work and releases the file watcher if the model
@@ -293,10 +384,18 @@ func (v *viewer) handle(msg tea.Msg) tea.Cmd {
 		return v.handleKey(msg)
 	case tea.MouseMsg:
 		return v.handleMouse(msg)
+	case AltScreenEnteredMsg:
+		return v.handleAltScreenEntered()
 	case paintImageMsg:
 		return v.handlePaint(msg)
+	case FrameFlushedMsg:
+		return v.handleFrameFlushed()
 	case imageLoadedMsg:
 		return v.handleLoaded(msg)
+	case showLoadingMsg:
+		return v.handleShowLoading(msg)
+	case siblingsLoadedMsg:
+		return v.handleSiblingsLoaded(msg)
 	case frameUploadedMsg:
 		return v.handleFrameUploaded(msg)
 	case animTickMsg:
@@ -326,6 +425,14 @@ func (v *viewer) handleStatus(msg tea.Msg) tea.Cmd {
 }
 
 func (v *viewer) handleResize(msg tea.WindowSizeMsg) tea.Cmd {
+	if v.awaitSizeEcho {
+		v.awaitSizeEcho = false
+
+		if msg.Width == v.width && msg.Height == v.height {
+			return nil
+		}
+	}
+
 	v.width = msg.Width
 	v.height = msg.Height
 
@@ -335,8 +442,8 @@ func (v *viewer) handleResize(msg tea.WindowSizeMsg) tea.Cmd {
 		}
 	}
 
-	// Defer image placement one tick so Bubble Tea flushes alt-screen entry
-	// and resize clears before Kitty graphics are placed on the canvas.
+	// Defer image placement until the program has flushed the resized frame, so
+	// its text does not cover Kitty graphics placed on the canvas.
 	paint := v.relayout()
 	if v.started {
 		return paint
@@ -366,11 +473,20 @@ func (v *viewer) quit() tea.Cmd {
 	v.cancel()
 	v.closeWatcher()
 
-	if v.protocol == kitty.ProtocolHalfblock {
-		return tea.Quit
+	// Kitty keeps the images of each screen apart, and only the alternate screen
+	// holds this session's. With WriteRaw, they are gone before QuitFast leaves it.
+	var cleanup tea.Cmd
+	if v.protocol != kitty.ProtocolHalfblock && v.painted {
+		cleanup = v.emit(kitty.DeleteAll(v.framing))
 	}
 
-	return tea.Sequence(tea.Raw(kitty.DeleteAll(v.framing)), tea.Quit)
+	if v.quitFast == nil {
+		return tea.Sequence(cleanup, tea.Quit)
+	}
+
+	v.quitFast()
+
+	return cleanup
 }
 
 func (v *viewer) setStatus(text string) tea.Cmd {

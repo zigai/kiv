@@ -6,7 +6,7 @@ import (
 	"encoding/binary"
 	"fmt"
 	"image"
-	_ "image/jpeg" // register decoder
+	"image/jpeg"
 	"image/png"
 	"io"
 	"iter"
@@ -20,6 +20,7 @@ import (
 
 const (
 	formatPNG  = "PNG"
+	formatJPEG = "JPEG"
 	formatGIF  = "GIF"
 	formatWebP = "WEBP"
 	formatICO  = "ICO"
@@ -36,6 +37,8 @@ const (
 	ftypBrandSize   = 4
 )
 
+var jpegSignature = []byte{jpegMarkerPrefix, jpegSOI, jpegMarkerPrefix}
+
 type source struct {
 	file   string // absolute path on disk; empty for in-memory data
 	data   []byte
@@ -50,6 +53,7 @@ type picture struct {
 	frames     []Frame
 	loopCount  int
 	exif       EXIF
+	opaque     bool
 }
 
 func IsSupportedExtension(path string) bool {
@@ -83,6 +87,14 @@ func detectFormat(path string, data []byte) string {
 
 	if isICO(data) {
 		return formatICO
+	}
+
+	if bytes.HasPrefix(data, pngSignature) {
+		return formatPNG
+	}
+
+	if bytes.HasPrefix(data, jpegSignature) {
+		return formatJPEG
 	}
 
 	// The name is set even when a known format has a corrupt header.
@@ -183,6 +195,8 @@ func (s source) decodeUnoriented(ctx context.Context, maxFrames int) (picture, e
 		img, err := decodeICO(s.data)
 
 		return picture{still: img}, err
+	case formatJPEG:
+		return decodeJPEG(s.data)
 	case formatGIF:
 		return decodeGIF(s.data, maxFrames)
 	case formatSVG:
@@ -206,6 +220,15 @@ func (s source) decodeUnoriented(ctx context.Context, maxFrames int) (picture, e
 	}
 
 	return pic, nil
+}
+
+func decodeStdJPEG(data []byte) (picture, error) {
+	img, err := jpeg.Decode(bytes.NewReader(data))
+	if err != nil {
+		return picture{}, fmt.Errorf("decode pixels: %w", err)
+	}
+
+	return picture{still: img, opaque: true}, nil
 }
 
 func decodeConverted(pngBytes []byte, err error) (picture, error) {

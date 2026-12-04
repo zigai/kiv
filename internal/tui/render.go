@@ -109,7 +109,7 @@ func (v *viewer) renderCanvas() []string {
 
 func (v *viewer) renderImageLines(cols int, rows int, fill lipgloss.Style) []string {
 	switch {
-	case v.loading && rows > 0:
+	case v.loading && v.showLoading && rows > 0:
 		text := fill.Foreground(lipgloss.Color(colorDim)).Render("loading…")
 		indent := centerOffset(cols, lipgloss.Width(text))
 		lines := make([]string, rows)

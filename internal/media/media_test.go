@@ -13,6 +13,8 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -67,7 +69,11 @@ func TestDiscoverDirectoryNaturalSort(t *testing.T) {
 		t.Fatalf("mkdir: %v", err)
 	}
 
-	paths, idx, err := media.Discover([]string{dir}, media.DiscoverOptions{IncludeSiblings: true})
+	paths, idx, err := media.Discover(
+		t.Context(),
+		[]string{dir},
+		media.DiscoverOptions{IncludeSiblings: true},
+	)
 	if err != nil {
 		t.Fatalf("discover dir: %v", err)
 	}
@@ -97,7 +103,11 @@ func TestDiscoverSingleFileSiblingsAndNoGallery(t *testing.T) {
 	writePNG(t, b, 2, 2)
 	writePNG(t, c, 2, 2)
 
-	paths, idx, err := media.Discover([]string{b}, media.DiscoverOptions{IncludeSiblings: true})
+	paths, idx, err := media.Discover(
+		t.Context(),
+		[]string{b},
+		media.DiscoverOptions{IncludeSiblings: true},
+	)
 	if err != nil {
 		t.Fatalf("discover with siblings: %v", err)
 	}
@@ -106,7 +116,7 @@ func TestDiscoverSingleFileSiblingsAndNoGallery(t *testing.T) {
 		t.Fatalf("got paths=%v idx=%d, want 3 paths with idx=1 (%s)", paths, idx, b)
 	}
 
-	solo, idx, err := media.Discover([]string{b}, media.DiscoverOptions{})
+	solo, idx, err := media.Discover(t.Context(), []string{b}, media.DiscoverOptions{})
 	if err != nil {
 		t.Fatalf("discover solo: %v", err)
 	}
@@ -124,10 +134,9 @@ func TestDiscoverMultipleExplicitPreservesOrderAndDeduplicates(t *testing.T) {
 	writePNG(t, after, 2, 2)
 	writePNG(t, before, 2, 2)
 
-	paths, idx, err := media.Discover(
+	paths, idx, err := media.Discover(t.Context(),
 		[]string{after, before, after},
-		media.DiscoverOptions{IncludeSiblings: true},
-	)
+		media.DiscoverOptions{IncludeSiblings: true})
 	if err != nil {
 		t.Fatalf("discover explicit: %v", err)
 	}
@@ -139,17 +148,15 @@ func TestDiscoverMultipleExplicitPreservesOrderAndDeduplicates(t *testing.T) {
 
 func TestDiscoverErrorsOnEmptyDirOrMissingPath(t *testing.T) {
 	emptyDir := t.TempDir()
-	if _, _, err := media.Discover(
+	if _, _, err := media.Discover(t.Context(),
 		[]string{emptyDir},
-		media.DiscoverOptions{IncludeSiblings: true},
-	); err == nil {
+		media.DiscoverOptions{IncludeSiblings: true}); err == nil {
 		t.Fatal("expected error for empty directory")
 	}
 
-	if _, _, err := media.Discover(
+	if _, _, err := media.Discover(t.Context(),
 		[]string{filepath.Join(emptyDir, "missing.png")},
-		media.DiscoverOptions{IncludeSiblings: true},
-	); err == nil {
+		media.DiscoverOptions{IncludeSiblings: true}); err == nil {
 		t.Fatal("expected error for missing file")
 	}
 }
@@ -209,7 +216,7 @@ func TestDiscoverSortModes(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			opts := media.DiscoverOptions{IncludeSiblings: true, Sort: tt.sort, Reverse: tt.reverse}
 
-			paths, _, err := media.Discover([]string{dir}, opts)
+			paths, _, err := media.Discover(t.Context(), []string{dir}, opts)
 			if err != nil {
 				t.Fatalf("discover directory: %v", err)
 			}
@@ -220,7 +227,7 @@ func TestDiscoverSortModes(t *testing.T) {
 
 			requested := filepath.Join(dir, "b.png")
 
-			paths, idx, err := media.Discover([]string{requested}, opts)
+			paths, idx, err := media.Discover(t.Context(), []string{requested}, opts)
 			if err != nil {
 				t.Fatalf("discover siblings: %v", err)
 			}
@@ -262,7 +269,7 @@ func TestDiscoverSortsExplicitFilesOnRequest(t *testing.T) {
 
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
-			got, _, err := media.Discover([]string{b, a, c}, tt.opts)
+			got, _, err := media.Discover(t.Context(), []string{b, a, c}, tt.opts)
 			if err != nil {
 				t.Fatalf("discover: %v", err)
 			}
@@ -295,7 +302,11 @@ func TestDiscoverRecursive(t *testing.T) {
 	want := []string{"set2/deep/y.svg", "set2/x.png", "set10/x.png", "top.png"}
 
 	for _, root := range []string{dir, link} {
-		paths, _, err := media.Discover([]string{root}, media.DiscoverOptions{Recursive: true})
+		paths, _, err := media.Discover(
+			t.Context(),
+			[]string{root},
+			media.DiscoverOptions{Recursive: true},
+		)
 		if err != nil {
 			t.Fatalf("discover recursive: %v", err)
 		}
@@ -307,7 +318,11 @@ func TestDiscoverRecursive(t *testing.T) {
 
 	top := filepath.Join(dir, "top.png")
 
-	paths, idx, err := media.Discover([]string{top}, media.DiscoverOptions{IncludeSiblings: true})
+	paths, idx, err := media.Discover(
+		t.Context(),
+		[]string{top},
+		media.DiscoverOptions{IncludeSiblings: true},
+	)
 	if err != nil {
 		t.Fatalf("discover siblings: %v", err)
 	}
@@ -561,7 +576,7 @@ func TestDiscoverOrdersSeveralDirectories(t *testing.T) {
 				filepath.Join(dir, "b"), filepath.Join(dir, "a"), filepath.Join(dir, "b", "2.png"),
 			}
 
-			paths, _, err := media.Discover(args, tt.opts)
+			paths, _, err := media.Discover(t.Context(), args, tt.opts)
 			if err != nil {
 				t.Fatalf("discover: %v", err)
 			}
@@ -770,43 +785,460 @@ func TestLoadDescribesPNGLikeADecoder(t *testing.T) {
 	}
 }
 
-func TestLoadJPEGKeepsDecodedPixels(t *testing.T) {
-	for name, size := range map[string]image.Point{
-		"small": image.Pt(17, 9),
-		"large": image.Pt(601, 515),
-	} {
+func writeFile(t *testing.T, path string, data []byte) {
+	t.Helper()
+
+	if err := os.WriteFile(path, data, 0o600); err != nil {
+		t.Fatalf("write %s: %v", path, err)
+	}
+}
+
+func loadLazy(t *testing.T, path string) *media.Image {
+	t.Helper()
+
+	img, err := media.LoadWithOptions(t.Context(), path, media.LoadOptions{LazyFilePNG: true})
+	if err != nil {
+		t.Fatalf("load lazily: %v", err)
+	}
+
+	return img
+}
+
+func requireSameImage(t *testing.T, got image.Image, want image.Image) {
+	t.Helper()
+
+	if got.Bounds() != want.Bounds() {
+		t.Fatalf("bounds = %v, want %v", got.Bounds(), want.Bounds())
+	}
+
+	for y := want.Bounds().Min.Y; y < want.Bounds().Max.Y; y++ {
+		for x := want.Bounds().Min.X; x < want.Bounds().Max.X; x++ {
+			g := color.NRGBA64Model.Convert(got.At(x, y))
+			w := color.NRGBA64Model.Convert(want.At(x, y))
+
+			if g != w {
+				t.Fatalf("pixel (%d,%d) = %v, want %v", x, y, g, w)
+			}
+		}
+	}
+}
+
+func TestLoadLazyFilePNGMatchesEagerLoad(t *testing.T) {
+	rect := image.Rect(0, 0, 3, 2)
+	encode := func(img image.Image, extra ...byte) []byte {
+		var buf bytes.Buffer
+		if err := png.Encode(&buf, img); err != nil {
+			t.Fatalf("encode png: %v", err)
+		}
+
+		return slices.Insert(buf.Bytes(), pngIHDREnd, extra...)
+	}
+
+	rgba := numberedImage(3, 2)
+	rgba.SetNRGBA(1, 1, color.NRGBA{R: 9, G: 8, B: 7, A: 100})
+
+	opaque := image.NewRGBA(rect)
+	for i := range opaque.Pix {
+		opaque.Pix[i] = max(uint8(i*20), uint8(i%4/3*255))
+	}
+
+	deep := image.NewNRGBA64(rect)
+	deep.SetNRGBA64(2, 1, color.NRGBA64{R: 0xffff, G: 0x1234, A: 0x8000})
+
+	paletted := image.NewPaletted(rect, color.Palette{redPx, bluePx})
+	paletted.SetColorIndex(1, 0, 1)
+
+	clearPalette := image.NewPaletted(rect, color.Palette{clearPx, bluePx})
+	clearPalette.SetColorIndex(2, 1, 1)
+
+	tests := map[string]struct {
+		data  []byte
+		model string
+		alpha bool
+	}{
+		"gray":    {encode(image.NewGray(rect)), "Gray", false},
+		"gray 16": {encode(image.NewGray16(rect)), "Gray (16-bit)", false},
+		"rgb":     {encode(opaque), "RGBA (8-bit)", false},
+		"rgba":    {encode(rgba), "NRGBA (8-bit)", true},
+		"rgba 16": {encode(deep), "NRGBA (16-bit)", true},
+		"palette": {encode(paletted), "Paletted", false},
+		"palette alpha": {
+			encode(clearPalette), "Paletted", true,
+		},
+		"gray key": {
+			encode(image.NewGray(rect), pngChunk("tRNS", []byte{0, 0})...),
+			"NRGBA (8-bit)",
+			true,
+		},
+		"camera exif": {
+			encode(opaque, pngChunk("eXIf", appendIFD(
+				binary.BigEndian,
+				tiffHeader(binary.BigEndian),
+				asciiTag(0x010f, "Acme"),
+			))...),
+			"RGBA (8-bit)",
+			false,
+		},
+	}
+
+	modTime := time.Date(2024, 5, 1, 12, 0, 0, 0, time.UTC)
+
+	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
-			src := image.NewRGBA(image.Rectangle{Max: size})
-			for i := range src.Pix {
-				src.Pix[i] = uint8(i * 7)
-				if i%4 == 3 {
-					src.Pix[i] = 255
-				}
+			path := filepath.Join(t.TempDir(), "sample.png")
+			writeFile(t, path, tt.data)
+
+			if err := os.Chtimes(path, modTime, modTime); err != nil {
+				t.Fatalf("set mtime: %v", err)
 			}
 
-			var buf bytes.Buffer
-			if err := jpeg.Encode(&buf, src, &jpeg.Options{Quality: 90}); err != nil {
-				t.Fatalf("encode jpeg: %v", err)
-			}
-
-			want, err := jpeg.Decode(bytes.NewReader(buf.Bytes()))
-			if err != nil {
-				t.Fatalf("decode jpeg: %v", err)
-			}
-
-			img, err := media.LoadBytes(t.Context(), "photo.jpg", buf.Bytes())
+			eager, err := media.Load(t.Context(), path)
 			if err != nil {
 				t.Fatalf("load: %v", err)
 			}
 
-			rows := make([][]color.NRGBA, size.Y)
-			for y := range rows {
-				for x := range size.X {
-					rows[y] = append(rows[y], color.NRGBAModel.Convert(want.At(x, y)).(color.NRGBA))
-				}
+			lazy := loadLazy(t, path)
+
+			if lazy.PNGBytes != nil || lazy.SourceImage != nil {
+				t.Fatal("expected no bytes or pixels right after a lazy load")
 			}
 
-			requirePixels(t, decodePNG(t, renderPNG(t, img)), rows)
+			if lazy.Path != path || lazy.Format != "PNG" || lazy.Width != 3 || lazy.Height != 2 ||
+				lazy.ColorModel != tt.model || lazy.HasAlpha != tt.alpha ||
+				lazy.FileSize != int64(len(tt.data)) || !lazy.ModTime.Equal(modTime) ||
+				lazy.EXIF != eager.EXIF || strings.Contains(name, "exif") != (lazy.EXIF.Make == "Acme") {
+				t.Fatalf("lazy load = %+v, want %+v", lazy, eager)
+			}
+
+			if _, data, err := lazy.Render(
+				0,
+				media.Transform{},
+				media.BackgroundDark,
+			); err != nil || !bytes.Equal(data, tt.data) {
+				t.Fatalf("untransformed render = %d bytes, %v, want the file bytes", len(data), err)
+			}
+
+			requireSameImage(t, lazy.FrameImage(0), eager.FrameImage(0))
+
+			rotate := media.Transform{Rotate: 90}
+
+			_, want, err := eager.Render(0, rotate, media.BackgroundLight)
+			if err != nil {
+				t.Fatalf("render eager: %v", err)
+			}
+
+			if _, got, err := lazy.Render(
+				0,
+				rotate,
+				media.BackgroundLight,
+			); err != nil || !bytes.Equal(got, want) {
+				t.Fatalf("rotated render differs from eager load: %v", err)
+			}
 		})
+	}
+}
+
+func TestLoadLazyFilePNGReadsBytesOnFirstUse(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "sample.png")
+	writePNG(t, path, 4, 3)
+
+	img := loadLazy(t, path)
+
+	if err := os.Remove(path); err != nil {
+		t.Fatalf("remove: %v", err)
+	}
+
+	if _, _, err := img.Render(0, media.Transform{}, media.BackgroundDark); err == nil {
+		t.Fatal("expected render to read the removed file")
+	}
+}
+
+func TestLoadLazyFilePNGAppliesEXIFRotation(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "rotated.png")
+	writeFile(t, path, pngWithEXIF(t, markedImage(3, 2), orientationEXIF(6)))
+
+	img := loadLazy(t, path)
+
+	if img.Width != 2 || img.Height != 3 || img.EXIF.Orientation != 6 {
+		t.Fatalf("got %dx%d orientation %d, want 2x3 orientation 6",
+			img.Width, img.Height, img.EXIF.Orientation)
+	}
+
+	requireMarker(t, img.FrameImage(0), 2, 3, image.Pt(1, 0))
+	requireMarker(t, decodePNG(t, renderPNG(t, img)), 2, 3, image.Pt(1, 0))
+}
+
+func TestLoadLazyFilePNGRejectsDamagedFiles(t *testing.T) {
+	valid := writePNG(t, filepath.Join(t.TempDir(), "valid.png"), 32, 16)
+	badIHDR := bytes.Clone(valid)
+	badIHDR[pngIHDREnd-5] ^= 0xff
+
+	oversized := bytes.Clone(valid)
+	binary.BigEndian.PutUint32(oversized[pngIHDREnd:], 1<<30)
+
+	tests := map[string][]byte{
+		"truncated header": valid[:pngIHDREnd-2],
+		"bad header crc":   badIHDR,
+		"truncated pixels": valid[:len(valid)-pngIENDSize-8],
+		"missing end":      valid[:len(valid)-pngIENDSize],
+		"oversized chunk":  oversized,
+		"no pixels":        append(bytes.Clone(valid[:pngIHDREnd]), pngChunk("IEND", nil)...),
+		"tRNS after IDAT": slices.Insert(
+			bytes.Clone(valid),
+			len(valid)-pngIENDSize,
+			pngChunk("tRNS", []byte{0, 1, 0, 2, 0, 3})...,
+		),
+	}
+
+	for name, data := range tests {
+		t.Run(name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "damaged.png")
+			writeFile(t, path, data)
+
+			if _, err := media.LoadWithOptions(
+				t.Context(),
+				path,
+				media.LoadOptions{LazyFilePNG: true},
+			); err == nil {
+				t.Fatal("expected error")
+			}
+		})
+	}
+}
+
+func TestLoadLazyFilePNGReportsCorruptPixelsOnDecode(t *testing.T) {
+	data := writePNG(t, filepath.Join(t.TempDir(), "valid.png"), 32, 16)
+	data[len(data)-pngIENDSize-6] ^= 0xff
+
+	path := filepath.Join(t.TempDir(), "corrupt.png")
+	writeFile(t, path, data)
+
+	img := loadLazy(t, path)
+
+	if _, _, err := img.Render(0, media.Transform{Rotate: 90}, media.BackgroundDark); err == nil {
+		t.Fatal("expected render error for corrupt pixel data")
+	}
+}
+
+func TestLoadLazyFilePNGUnderConcurrentUse(t *testing.T) {
+	src := numberedImage(3, 2)
+	src.SetNRGBA(0, 0, color.NRGBA{})
+
+	var buf bytes.Buffer
+	if err := png.Encode(&buf, src); err != nil {
+		t.Fatalf("encode png: %v", err)
+	}
+
+	path := filepath.Join(t.TempDir(), "sample.png")
+	writeFile(t, path, buf.Bytes())
+
+	img := loadLazy(t, path)
+	frames := make([]image.Image, 8)
+
+	var wg sync.WaitGroup
+	for i := range frames {
+		wg.Go(func() {
+			if i%2 == 0 {
+				frames[i] = img.FrameImage(i)
+			}
+
+			_, data, err := img.Render(0, media.Transform{}, media.BackgroundDark)
+			if err != nil || !bytes.Equal(data, buf.Bytes()) {
+				t.Errorf("untransformed render changed the PNG: %v", err)
+			}
+
+			if _, _, err := img.Render(
+				0,
+				media.Transform{FlipH: true},
+				media.BackgroundChecker,
+			); err != nil {
+				t.Errorf("render: %v", err)
+			}
+
+			if i%2 == 1 {
+				frames[i] = img.FrameImage(i)
+			}
+		})
+	}
+
+	wg.Wait()
+
+	for _, frame := range frames {
+		if frame != frames[0] {
+			t.Fatal("expected every caller to share one decoded image")
+		}
+	}
+
+	requireSameImage(t, frames[0], src)
+}
+
+func TestResolveSingleFile(t *testing.T) {
+	dir := t.TempDir()
+	file := filepath.Join(dir, "a.png")
+	writePNG(t, file, 2, 2)
+
+	t.Chdir(dir)
+
+	for raw, wantDir := range map[string]bool{"a.png": false, ".": true} {
+		abs, isDir, err := media.ResolveSingleFile(raw)
+		if err != nil || isDir != wantDir || !filepath.IsAbs(abs) {
+			t.Errorf("ResolveSingleFile(%q) = %q, %v, %v, want absolute, dir %v",
+				raw, abs, isDir, err, wantDir)
+		}
+	}
+
+	if abs, _, _ := media.ResolveSingleFile("a.png"); abs != file {
+		t.Errorf("resolved %q, want %q", abs, file)
+	}
+
+	if _, _, err := media.ResolveSingleFile("missing.png"); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("missing file error = %v, want os.ErrNotExist", err)
+	}
+}
+
+func TestDiscoverSiblings(t *testing.T) {
+	dir := t.TempDir()
+	base := time.Date(2024, 5, 1, 12, 0, 0, 0, time.UTC)
+	writeSized(t, filepath.Join(dir, "a1.png"), 10, base)
+	writeSized(t, filepath.Join(dir, "a2.png"), 30, base.Add(time.Hour))
+	writeSized(t, filepath.Join(dir, "a10.png"), 40, base.Add(2*time.Hour))
+	writeSized(t, filepath.Join(dir, "b.png"), 20, base.Add(3*time.Hour))
+	writeSized(t, filepath.Join(dir, "notes.txt"), 50, base)
+	writeSized(t, filepath.Join(dir, "sub", "c.png"), 60, base)
+
+	requested := filepath.Join(dir, "a2.png")
+
+	tests := map[string]struct {
+		opts media.DiscoverOptions
+		want []string
+	}{
+		"name": {media.DiscoverOptions{}, []string{"a1.png", "a2.png", "a10.png", "b.png"}},
+		"name reverse": {
+			media.DiscoverOptions{Reverse: true},
+			[]string{"b.png", "a10.png", "a2.png", "a1.png"},
+		},
+		"mtime": {
+			media.DiscoverOptions{Sort: media.SortMtime},
+			[]string{"b.png", "a10.png", "a2.png", "a1.png"},
+		},
+		"size": {
+			media.DiscoverOptions{Sort: media.SortSize},
+			[]string{"a10.png", "a2.png", "b.png", "a1.png"},
+		},
+		"size reverse": {
+			media.DiscoverOptions{Sort: media.SortSize, Reverse: true},
+			[]string{"a1.png", "b.png", "a2.png", "a10.png"},
+		},
+		"recursive": {
+			media.DiscoverOptions{Recursive: true},
+			[]string{"a1.png", "a2.png", "a10.png", "b.png", "sub/c.png"},
+		},
+	}
+
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			paths, idx, err := media.DiscoverSiblings(t.Context(), requested, tt.opts)
+			if err != nil {
+				t.Fatalf("discover siblings: %v", err)
+			}
+
+			if got := relativePaths(t, dir, paths); !slices.Equal(got, tt.want) ||
+				paths[idx] != requested {
+				t.Fatalf("siblings = %v idx %d, want %v at a2.png", got, idx, tt.want)
+			}
+		})
+	}
+}
+
+func TestDiscoverSiblingsFallsBackToTheFile(t *testing.T) {
+	dir := t.TempDir()
+	writePNG(t, filepath.Join(dir, "other.png"), 2, 2)
+
+	unlisted := filepath.Join(dir, "unlisted.txt")
+	writeSized(t, unlisted, 1, time.Now())
+
+	locked := filepath.Join(dir, "locked")
+	if err := os.Mkdir(locked, 0o700); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+
+	hidden := filepath.Join(locked, "hidden.png")
+	writePNG(t, hidden, 2, 2)
+
+	if err := os.Chmod(locked, 0o300); err != nil {
+		t.Fatalf("chmod: %v", err)
+	}
+
+	t.Cleanup(func() { _ = os.Chmod(locked, 0o700) })
+
+	if entries, err := os.ReadDir(locked); err == nil {
+		t.Skipf("directory permissions are not enforced: read %d entries", len(entries))
+	}
+
+	for _, path := range []string{unlisted, hidden} {
+		paths, idx, err := media.DiscoverSiblings(t.Context(), path, media.DiscoverOptions{})
+		if err != nil || idx != 0 || !slices.Equal(paths, []string{path}) {
+			t.Errorf("DiscoverSiblings(%s) = %v, %d, %v, want only the file", path, paths, idx, err)
+		}
+	}
+}
+
+func TestDiscoverSiblingsStopsWhenCanceled(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "a.png")
+	writePNG(t, path, 2, 2)
+
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+
+	for name, opts := range map[string]media.DiscoverOptions{
+		"name":      {},
+		"mtime":     {Sort: media.SortMtime},
+		"recursive": {Recursive: true},
+	} {
+		if paths, _, err := media.DiscoverSiblings(ctx, path, opts); !errors.Is(
+			err,
+			context.Canceled,
+		) || paths != nil {
+			t.Errorf("%s: DiscoverSiblings = %v, %v, want context.Canceled", name, paths, err)
+		}
+	}
+}
+
+func TestLoadLazyFilePNGDoesNotReadPixelData(t *testing.T) {
+	const chunkSize, memoryLimit = 32 << 20, 1 << 20
+
+	path := filepath.Join(t.TempDir(), "big.png")
+	data := writePNG(t, path, 4, 4)
+	data = binary.BigEndian.AppendUint32(data[:len(data)-pngIENDSize], chunkSize)
+	data = append(data, "IDAT"...)
+	writeFile(t, path, data)
+
+	// The pixel chunk stays sparse; its checksum is never read.
+	f, err := os.OpenFile(path, os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+
+	_, err = f.WriteAt(pngChunk("IEND", nil), int64(len(data))+chunkSize+4)
+	if closeErr := f.Close(); err != nil || closeErr != nil {
+		t.Fatalf("write end chunk: %v, %v", err, closeErr)
+	}
+
+	var before, after runtime.MemStats
+
+	runtime.ReadMemStats(&before)
+
+	img := loadLazy(t, path)
+
+	runtime.ReadMemStats(&after)
+
+	if used := after.TotalAlloc - before.TotalAlloc; used > memoryLimit {
+		t.Errorf("lazy load allocated %d bytes", used)
+	}
+
+	if img.Width != 4 || img.Height != 4 {
+		t.Errorf("size = %dx%d, want 4x4", img.Width, img.Height)
 	}
 }

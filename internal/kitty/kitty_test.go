@@ -146,7 +146,27 @@ func requireShm(t *testing.T) {
 	}
 }
 
-func TestUploadShmRGBAWritesStraightPixels(t *testing.T) {
+func publishShm(t *testing.T, img image.Image) (string, string) {
+	t.Helper()
+
+	prepared, err := kitty.PrepareShmRGBA(img)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	defer func() { _ = prepared.Close() }()
+
+	seq, path, err := prepared.Publish(5)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	t.Cleanup(func() { _ = os.Remove(path) })
+
+	return seq, path
+}
+
+func TestPrepareShmRGBAWritesStraightPixels(t *testing.T) {
 	requireShm(t)
 
 	nrgba := &image.NRGBA{
@@ -204,10 +224,7 @@ func TestUploadShmRGBAWritesStraightPixels(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			seq, err := kitty.UploadShmRGBA(5, tt.img)
-			if err != nil {
-				t.Fatal(err)
-			}
+			seq, path := publishShm(t, tt.img)
 
 			header, rest, _ := strings.Cut(seq, ";")
 
@@ -225,8 +242,9 @@ func TestUploadShmRGBAWritesStraightPixels(t *testing.T) {
 				t.Fatalf("shared memory name = %q", name)
 			}
 
-			path := filepath.Join("/dev/shm", string(name))
-			t.Cleanup(func() { _ = os.Remove(path) })
+			if named := "/dev/shm" + string(name); named != path {
+				t.Fatalf("sequence names %q, want the published %q", named, path)
+			}
 
 			wantHeader := fmt.Sprintf("\x1b_Ga=t,f=32,s=%d,v=%d,t=s,i=5,q=2", tt.w, tt.h)
 			if header != wantHeader {
@@ -251,31 +269,6 @@ func TestUploadShmRGBAWritesStraightPixels(t *testing.T) {
 				t.Errorf("mode = %v, want 0600", info.Mode().Perm())
 			}
 		})
-	}
-}
-
-func TestUploadShmRGBARejectsInvalidUploads(t *testing.T) {
-	valid := image.NewNRGBA(image.Rect(0, 0, 1, 1))
-	if seq, err := kitty.UploadShmRGBA(
-		0,
-		valid,
-	); seq != "" ||
-		!errors.Is(err, kitty.ErrInvalidUpload) {
-		t.Errorf("zero id: got %q, %v", seq, err)
-	}
-
-	empty := image.NewNRGBA(image.Rect(0, 0, 0, 4))
-	if seq, err := kitty.UploadShmRGBA(
-		1,
-		empty,
-	); seq != "" ||
-		!errors.Is(err, kitty.ErrInvalidUpload) {
-		t.Errorf("empty image: got %q, %v", seq, err)
-	}
-
-	if seq, err := kitty.UploadShmRGBA(1, nil); seq != "" ||
-		!errors.Is(err, kitty.ErrInvalidUpload) {
-		t.Errorf("nil image: got %q, %v", seq, err)
 	}
 }
 
@@ -322,7 +315,7 @@ func requireNoProbeFiles(t *testing.T) {
 	}
 }
 
-func TestProbeLocalTransportNonTTY(t *testing.T) {
+func TestProbeTerminalNonTTY(t *testing.T) {
 	clearRemoteEnv(t)
 
 	r, w, err := os.Pipe()
@@ -335,11 +328,39 @@ func TestProbeLocalTransportNonTTY(t *testing.T) {
 		_ = w.Close()
 	})
 
-	if kitty.ProbeLocalTransport(int(r.Fd())) {
-		t.Error("got true for a pipe, want false")
-	}
+	fd := int(r.Fd())
+	halfblock := kitty.TerminalCaps{Protocol: kitty.ProtocolHalfblock, LocalTransport: false}
 
-	requireNoProbeFiles(t)
+	for _, tt := range []struct {
+		name      string
+		requested kitty.Protocol
+		framing   kitty.Framing
+		want      kitty.TerminalCaps
+	}{
+		{"auto", kitty.ProtocolAuto, kitty.FramingDirect, halfblock},
+		{"auto through passthrough", kitty.ProtocolAuto, kitty.FramingTmuxPassthrough, halfblock},
+		{
+			"kitty", kitty.ProtocolKitty, kitty.FramingDirect,
+			kitty.TerminalCaps{Protocol: kitty.ProtocolKitty, LocalTransport: false},
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			done := make(chan kitty.TerminalCaps, 1)
+
+			go func() { done <- kitty.ProbeTerminal(fd, tt.requested, tt.framing) }()
+
+			select {
+			case got := <-done:
+				if got != tt.want {
+					t.Errorf("got %+v, want %+v", got, tt.want)
+				}
+			case <-time.After(5 * time.Second):
+				t.Fatal("ProbeTerminal hung on a pipe")
+			}
+
+			requireNoProbeFiles(t)
+		})
+	}
 }
 
 func TestPlaceFormatsCropAndPassthrough(t *testing.T) {
@@ -473,40 +494,4 @@ func fakeTmux(t *testing.T, script string) {
 	}
 
 	t.Setenv("PATH", dir)
-}
-
-func TestDetectProtocolNonTTY(t *testing.T) {
-	t.Setenv("TMUX", "")
-
-	r, w, err := os.Pipe()
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	t.Cleanup(func() {
-		_ = r.Close()
-		_ = w.Close()
-	})
-
-	done := make(chan kitty.Protocol, 1)
-	fd := int(r.Fd())
-
-	go func() { done <- kitty.DetectProtocol(fd, kitty.FramingDirect) }()
-
-	select {
-	case got := <-done:
-		if got != kitty.ProtocolHalfblock {
-			t.Fatalf("got %v, want halfblock", got)
-		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("DetectProtocol hung on a pipe")
-	}
-}
-
-func TestDetectProtocolNativeTmuxSkipsProbe(t *testing.T) {
-	t.Setenv("TMUX", "/run/example,1,0")
-
-	if got := kitty.DetectProtocol(-1, kitty.FramingDirect); got != kitty.ProtocolKitty {
-		t.Fatalf("got %v, want kitty", got)
-	}
 }

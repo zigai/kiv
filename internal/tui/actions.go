@@ -134,7 +134,7 @@ func (v *viewer) copyPath() tea.Cmd {
 	}
 
 	return tea.Batch(
-		tea.Raw(kitty.CopyTextOSC52(path, v.framing)),
+		v.emit(kitty.CopyTextOSC52(path, v.framing)),
 		v.setStatus("copied path"),
 	)
 }

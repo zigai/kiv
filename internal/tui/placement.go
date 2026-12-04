@@ -15,7 +15,7 @@ const (
 	maxCachedUploads    = 6
 	maxAnimationUploads = 24
 	placementID         = uint32(1)
-	paintDelay          = 20 * time.Millisecond
+	paintDelay          = 10 * time.Millisecond
 )
 
 type paintImageMsg struct{ seq int }
@@ -34,7 +34,7 @@ type gpuUpload struct {
 	unsent   frameUpload // held back until the frame can be placed
 }
 
-// schedulePaint defers the next Kitty placement until Bubble Tea has flushed
+// schedulePaint defers the next Kitty placement until the program has flushed
 // the text it draws this frame, which could otherwise overwrite the image.
 func (v *viewer) schedulePaint() tea.Cmd {
 	if v.protocol == kitty.ProtocolHalfblock {
@@ -44,6 +44,10 @@ func (v *viewer) schedulePaint() tea.Cmd {
 	v.paintSeq++
 	v.paintPending = true
 	seq := v.paintSeq
+
+	if v.writeRaw != nil {
+		return nil
+	}
 
 	return tea.Tick(paintDelay, func(time.Time) tea.Msg {
 		return paintImageMsg{seq: seq}
@@ -56,6 +60,13 @@ func (v *viewer) handlePaint(msg paintImageMsg) tea.Cmd {
 	}
 
 	v.paintPending = false
+
+	// Sequences written at once can reach the terminal before the program's
+	// switch to the alternate screen, however long the paint waited.
+	if v.altReported && !v.painted {
+		return nil
+	}
+
 	v.painted = true
 
 	// Until the current frame is ready, the one on screen must follow the layout.
@@ -64,7 +75,29 @@ func (v *viewer) handlePaint(msg paintImageMsg) tea.Cmd {
 		previous = v.placeSequence()
 	}
 
-	return tea.Sequence(rawCmd(previous), v.showFrame())
+	return tea.Sequence(v.emit(previous), v.showFrame())
+}
+
+func (v *viewer) handleFrameFlushed() tea.Cmd {
+	if !v.paintPending {
+		return nil
+	}
+
+	return v.handlePaint(paintImageMsg{seq: v.paintSeq})
+}
+
+func (v *viewer) handleAltScreenEntered() tea.Cmd {
+	if v.painted {
+		return nil
+	}
+
+	// The first frame is written along with the switch, so a pending paint has
+	// nothing left to wait for.
+	v.paintSeq++
+	v.paintPending = false
+	v.painted = true
+
+	return v.showFrame()
 }
 
 func (v *viewer) canPlace() bool {
@@ -93,7 +126,7 @@ func (v *viewer) offsetPlacement() viewport.Placement {
 }
 
 func (v *viewer) hidePlacement() tea.Cmd {
-	return rawCmd(kitty.DeletePlacement(v.activeID, placementID, v.framing))
+	return v.emit(kitty.DeletePlacement(v.activeID, placementID, v.framing))
 }
 
 // clearCanvas removes the previous image when the current one has none to show.
@@ -101,15 +134,13 @@ func (v *viewer) clearCanvas() tea.Cmd {
 	seq := kitty.DeletePlacement(v.activeID, placementID, v.framing)
 	v.activeID = 0
 
-	return rawCmd(seq + v.evictUploads())
+	return v.emit(seq + v.evictUploads())
 }
 
 // showFrame places the current frame, or starts rendering it in the background
 // when the terminal does not have it yet.
 func (v *viewer) showFrame() tea.Cmd {
-	// Kitty keeps separate images for the main and alternate screens, so nothing
-	// may be uploaded before Bubble Tea has switched to the alternate one.
-	if v.protocol == kitty.ProtocolHalfblock || v.active == nil || !v.painted {
+	if v.protocol == kitty.ProtocolHalfblock || v.active == nil {
 		return nil
 	}
 
@@ -120,8 +151,10 @@ func (v *viewer) showFrame() tea.Cmd {
 		return v.startFrameUpload(key)
 	}
 
-	// The paint that follows every relayout and closed overlay shows the frame.
-	if !v.canPlace() {
+	// Kitty keeps separate images for the main and alternate screens, so nothing
+	// may be sent before the program has switched to the alternate one. The paint
+	// that follows every relayout and closed overlay shows the frame.
+	if !v.painted || !v.canPlace() {
 		return nil
 	}
 
@@ -142,9 +175,16 @@ func (v *viewer) showFrame() tea.Cmd {
 		seq.WriteString(kitty.DeletePlacement(previous, placementID, v.framing))
 	}
 
+	// The next animation frame may have been rendered before anything could be sent.
+	if next, ok := v.nextFrameKey(); ok {
+		if ahead, ok := v.uploads[next]; ok {
+			seq.WriteString(ahead.takeUnsent())
+		}
+	}
+
 	seq.WriteString(v.evictUploads())
 
-	return rawCmd(seq.String())
+	return v.emit(seq.String())
 }
 
 func (v *viewer) currentUploadKey() uploadKey {
@@ -221,7 +261,7 @@ func (v *viewer) deleteUploads(path string) tea.Cmd {
 		}
 	}
 
-	return rawCmd(seq.String())
+	return v.emit(seq.String())
 }
 
 func (v *viewer) deleteUpload(key uploadKey) string {
@@ -241,10 +281,15 @@ func (v *viewer) deleteUpload(key uploadKey) string {
 	return kitty.DeleteImage(upload.id, v.framing)
 }
 
-func rawCmd(seq string) tea.Cmd {
-	if seq == "" {
+func (v *viewer) emit(seq string) tea.Cmd {
+	switch {
+	case seq == "":
 		return nil
-	}
+	case v.writeRaw != nil:
+		v.writeRaw(seq)
 
-	return tea.Raw(seq)
+		return nil
+	default:
+		return tea.Raw(seq)
+	}
 }

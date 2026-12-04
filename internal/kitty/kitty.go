@@ -42,21 +42,38 @@ const (
 // FramingDirect is the default zero value.
 type Framing int
 
-// DetectCellPixels queries the terminal pixel dimensions via TIOCGWINSZ and
-// returns the pixel width and height of a single character cell.
-func DetectCellPixels(fd int) (int, int) {
+// WindowSize is the size of a terminal in cells and of one cell in pixels.
+type WindowSize struct {
+	Cols, Rows   int // 0 when the terminal does not report its size
+	CellW, CellH int
+}
+
+// DetectWindowSize queries the terminal on fd with a single TIOCGWINSZ ioctl.
+// The cell size falls back to a common default when the terminal does not
+// report its pixel size.
+func DetectWindowSize(fd int) WindowSize {
+	size := WindowSize{Cols: 0, Rows: 0, CellW: defaultCellW, CellH: defaultCellH}
+
 	ws, err := unix.IoctlGetWinsize(fd, unix.TIOCGWINSZ)
-	if err != nil || ws.Col == 0 || ws.Row == 0 || ws.Xpixel == 0 || ws.Ypixel == 0 {
-		return defaultCellW, defaultCellH
+	if err != nil || ws.Col == 0 || ws.Row == 0 {
+		return size
 	}
 
-	cw := int(ws.Xpixel) / int(ws.Col)
-	ch := int(ws.Ypixel) / int(ws.Row)
-	if cw <= 0 || ch <= 0 {
-		return defaultCellW, defaultCellH
+	size.Cols, size.Rows = int(ws.Col), int(ws.Row)
+
+	if cw, ch := int(ws.Xpixel)/size.Cols, int(ws.Ypixel)/size.Rows; cw > 0 && ch > 0 {
+		size.CellW, size.CellH = cw, ch
 	}
 
-	return cw, ch
+	return size
+}
+
+// DetectCellPixels returns the pixel width and height of a single character
+// cell of the terminal on fd, as reported by [DetectWindowSize].
+func DetectCellPixels(fd int) (int, int) {
+	size := DetectWindowSize(fd)
+
+	return size.CellW, size.CellH
 }
 
 // DetectFraming reports how Kitty escape sequences must be framed. Inside a tmux

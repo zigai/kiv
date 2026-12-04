@@ -57,17 +57,57 @@ func ParseProtocol(s string) (Protocol, error) {
 	return ProtocolAuto, fmt.Errorf("%w %q (want auto, kitty, or halfblock)", ErrUnknownProtocol, s)
 }
 
-// DetectProtocol probes the terminal on fd for Kitty graphics support. It
-// consumes pending input on fd, so call it before anything else reads the
-// terminal. It never returns ProtocolAuto.
-func DetectProtocol(fd int, framing Framing) Protocol {
+// TerminalCaps describes how kiv can draw on a terminal. Protocol is never
+// [ProtocolAuto].
+type TerminalCaps struct {
+	Protocol       Protocol
+	LocalTransport bool
+}
+
+// ProbeTerminal resolves requested into the protocol to use on the terminal on
+// fd and reports whether the terminal can read shared memory uploads, asking
+// the terminal at most once. It consumes pending input on fd, so call it before
+// anything else reads the terminal.
+func ProbeTerminal(fd int, requested Protocol, framing Framing) TerminalCaps {
+	local := SupportsLocalTransport(framing)
+
+	switch requested {
+	case ProtocolHalfblock:
+		return TerminalCaps{Protocol: ProtocolHalfblock, LocalTransport: false}
+	case ProtocolKitty:
+		return TerminalCaps{
+			Protocol:       ProtocolKitty,
+			LocalTransport: local && probeLocalTransport(fd),
+		}
+	case ProtocolAuto:
+	}
+
 	// Inside tmux, DetectFraming picks direct framing only when tmux itself
 	// handles Kitty images.
 	if os.Getenv("TMUX") != "" && framing == FramingDirect {
-		return ProtocolKitty
+		return TerminalCaps{Protocol: ProtocolKitty, LocalTransport: false}
 	}
 
-	return ParseProtocolResponse(queryTerminal(fd, wrap(graphicsQuery, framing), framing))
+	if !local {
+		return TerminalCaps{Protocol: detectProtocol(fd, framing), LocalTransport: false}
+	}
+
+	name, err := createShmProbe()
+	if err != nil {
+		return TerminalCaps{Protocol: detectProtocol(fd, framing), LocalTransport: false}
+	}
+
+	// Terminals without shared memory support leave the object behind.
+	defer func() { _ = os.Remove(shmPath(name)) }()
+
+	resp := queryTerminal(fd, graphicsQuery+localProbeQuery(name), FramingDirect)
+	localOK := bytes.Contains(resp, []byte(localProbeOK))
+
+	if localOK || bytes.Contains(resp, []byte(graphicsOK)) {
+		return TerminalCaps{Protocol: ProtocolKitty, LocalTransport: localOK}
+	}
+
+	return TerminalCaps{Protocol: ProtocolHalfblock, LocalTransport: false}
 }
 
 func ParseProtocolResponse(resp []byte) Protocol {
@@ -76,6 +116,10 @@ func ParseProtocolResponse(resp []byte) Protocol {
 	}
 
 	return ProtocolHalfblock
+}
+
+func detectProtocol(fd int, framing Framing) Protocol {
+	return ParseProtocolResponse(queryTerminal(fd, wrap(graphicsQuery, framing), framing))
 }
 
 func queryTerminal(fd int, query string, framing Framing) []byte {

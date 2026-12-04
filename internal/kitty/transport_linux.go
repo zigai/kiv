@@ -13,20 +13,45 @@ var shmSequence atomic.Uint64
 
 // The object gets its name only once it is complete, so an interrupted or
 // abandoned conversion leaves nothing behind in /dev/shm.
-func createShm(prefix string, size int, fill func(dst []byte)) (string, error) {
-	file, err := os.OpenFile(shmDir, os.O_RDWR|unix.O_TMPFILE, 0o600)
+func createUnnamedShm(size int, fill func(dst []byte)) (*os.File, error) {
+	file, err := openUnnamedShm()
 	if err != nil {
-		return "", fmt.Errorf("create shared memory: %w", err)
+		return nil, err
 	}
 
-	defer func() { _ = file.Close() }() // the pixels are written through a mapping
-
 	err = fillShm(file, size, fill)
+	if err != nil {
+		_ = file.Close()
+
+		return nil, fmt.Errorf("write shared memory: %w", err)
+	}
+
+	return file, nil
+}
+
+func createShmProbe() (string, error) {
+	file, err := openUnnamedShm()
+	if err != nil {
+		return "", err
+	}
+
+	defer func() { _ = file.Close() }()
+
+	_, err = file.Write(make([]byte, rgbaBytes))
 	if err != nil {
 		return "", fmt.Errorf("write shared memory: %w", err)
 	}
 
-	return linkShm(file, prefix)
+	return linkShm(file, shmProbePrefix)
+}
+
+func openUnnamedShm() (*os.File, error) {
+	file, err := os.OpenFile(shmDir, os.O_RDWR|unix.O_TMPFILE, 0o600)
+	if err != nil {
+		return nil, fmt.Errorf("create shared memory: %w", err)
+	}
+
+	return file, nil
 }
 
 func fillShm(file *os.File, size int, fill func(dst []byte)) error {

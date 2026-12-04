@@ -130,12 +130,16 @@ func jpegWithEXIF(t *testing.T, img image.Image, block []byte) []byte {
 		t.Fatalf("encode jpeg: %v", err)
 	}
 
+	return insertEXIF(buf.Bytes(), block)
+}
+
+func insertEXIF(jpegData []byte, block []byte) []byte {
 	payload := append([]byte("Exif\x00\x00"), block...)
 	out := []byte{0xff, 0xd8, 0xff, 0xe1}
 	out = binary.BigEndian.AppendUint16(out, uint16(len(payload)+2))
 	out = append(out, payload...)
 
-	return append(out, buf.Bytes()[2:]...)
+	return append(out, jpegData[2:]...)
 }
 
 func pngWithEXIF(t *testing.T, img image.Image, block []byte) []byte {

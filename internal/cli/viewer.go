@@ -1,13 +1,12 @@
 package cli
 
 import (
-	"errors"
+	"context"
 	"fmt"
 	"io"
 	"os"
 	"os/signal"
 
-	tea "charm.land/bubbletea/v2"
 	"github.com/spf13/cobra"
 	"golang.org/x/sys/unix"
 
@@ -55,10 +54,14 @@ func (o *rootOptions) runViewer(
 		StartWatch:      o.watch,
 		StartBackground: o.settings.background,
 		Protocol:        o.settings.protocol,
-		Framing:         kitty.DetectFraming(cmd.Context()),
 	}
 
-	err := o.selectImages(&opts, cmd, args, stdinData)
+	// Images load while the terminal is probed, and nothing needs them after the
+	// viewer has closed.
+	loadCtx, cancelLoads := context.WithCancel(cmd.Context())
+	defer cancelLoads()
+
+	err := o.selectImages(loadCtx, &opts, cmd, args, stdinData)
 	if err != nil {
 		return err
 	}
@@ -67,7 +70,7 @@ func (o *rootOptions) runViewer(
 	needsOutput := o.output && !isTerminal(os.Stdout)
 
 	if !needsInput && !needsOutput {
-		return o.view(cmd, opts, os.Stdout)
+		return o.view(cmd, opts, os.Stdout, os.Stdin, os.Stdout)
 	}
 
 	tty, err := os.OpenFile(ttyPath, os.O_RDWR, 0)
@@ -76,74 +79,82 @@ func (o *rootOptions) runViewer(
 	}
 	defer func() { _ = tty.Close() }()
 
-	var programOptions []tea.ProgramOption
+	input, output := os.Stdin, os.Stdout
 
 	if needsInput {
-		programOptions = append(programOptions, tea.WithInput(tty))
+		input = tty
 	}
 
 	if needsOutput {
-		programOptions = append(programOptions, tea.WithOutput(tty))
+		output = tty
 	}
 
-	return o.view(cmd, opts, tty, programOptions...)
+	return o.view(cmd, opts, tty, input, output)
 }
 
 func (o *rootOptions) view(
 	cmd *cobra.Command,
 	opts tui.Options,
 	terminal *os.File,
-	programOptions ...tea.ProgramOption,
+	input *os.File,
+	output *os.File,
 ) error {
-	fd := int(terminal.Fd())
-	opts.CellDetector = func() (int, int) { return kitty.DetectCellPixels(fd) }
-	opts.CellW, opts.CellH = opts.CellDetector()
-
-	if opts.Protocol == kitty.ProtocolAuto {
-		opts.Protocol = kitty.DetectProtocol(fd, opts.Framing)
-		opts.ProtocolFallback = opts.Protocol == kitty.ProtocolHalfblock
-	}
-
-	if opts.Protocol == kitty.ProtocolKitty && opts.Framing == kitty.FramingDirect {
-		opts.LocalTransport = kitty.ProbeLocalTransport(fd)
-	}
-
 	// A closed terminal window must not skip the cleanup in model.Close.
 	ctx, stop := signal.NotifyContext(cmd.Context(), unix.SIGHUP)
 	defer stop()
 
+	fd := int(terminal.Fd())
+	size := kitty.DetectWindowSize(fd)
+	opts.Width, opts.Height = size.Cols, size.Rows
+	opts.CellW, opts.CellH = size.CellW, size.CellH
+	opts.CellDetector = func() (int, int) { return kitty.DetectCellPixels(fd) }
+
+	opts.Framing = kitty.DetectFraming(ctx)
+	caps := kitty.ProbeTerminal(fd, opts.Protocol, opts.Framing)
+	opts.ProtocolFallback = opts.Protocol == kitty.ProtocolAuto &&
+		caps.Protocol == kitty.ProtocolHalfblock
+	opts.Protocol = caps.Protocol
+	opts.LocalTransport = caps.LocalTransport
+	opts.Loader = func(ctx context.Context, path string) (*media.Image, error) {
+		return media.LoadWithOptions(ctx, path, media.LoadOptions{LazyFilePNG: caps.LocalTransport})
+	}
+
+	writer := newTermWriter(output)
+	programCtx, quitProgram := context.WithCancel(ctx)
+
+	defer quitProgram()
+
+	opts.WriteRaw = writer.WriteRaw
+	opts.QuitFast = quitProgram
+
 	model := tui.NewModel(ctx, opts)
 	defer model.Close()
 
-	// Signals arrive through ctx, so Bubble Tea must not race to handle them too.
-	programOptions = append(programOptions, tea.WithContext(ctx), tea.WithoutSignalHandler())
-
-	final, err := tea.NewProgram(model, programOptions...).Run()
-
-	closed := ctx.Err() != nil && cmd.Context().Err() == nil
-	if closed && errors.Is(err, tea.ErrProgramKilled) {
-		return nil
+	err := runModel(programCtx, model, input, writer, fd)
+	if err == nil {
+		err = cmd.Context().Err()
 	}
 
 	if err != nil {
 		return fmt.Errorf("run viewer: %w", err)
 	}
 
-	if finalModel, ok := final.(tui.Model); ok && o.output {
-		return printPaths(cmd.OutOrStdout(), finalModel.MarkedPaths())
+	if o.output && model.Quitting() {
+		return printPaths(cmd.OutOrStdout(), model.MarkedPaths())
 	}
 
 	return nil
 }
 
 func (o *rootOptions) selectImages(
+	ctx context.Context,
 	opts *tui.Options,
 	cmd *cobra.Command,
 	args []string,
 	stdinData []byte,
 ) error {
 	if stdinData != nil {
-		img, err := media.LoadBytes(cmd.Context(), tui.StdinPath, stdinData)
+		img, err := media.LoadBytes(ctx, tui.StdinPath, stdinData)
 		if err != nil {
 			return fmt.Errorf("load standard input: %w", err)
 		}
@@ -154,12 +165,34 @@ func (o *rootOptions) selectImages(
 		return o.selectStart(opts, cmd)
 	}
 
-	paths, initialIndex, err := media.Discover(args, media.DiscoverOptions{
+	discover := media.DiscoverOptions{
 		IncludeSiblings: !o.noGallery,
 		Recursive:       o.recursive,
 		Sort:            o.settings.sort,
 		Reverse:         o.reverse,
-	})
+	}
+
+	// A single image shows up while the rest of its directory is listed.
+	if len(args) == 1 && !cmd.Flags().Changed(indexFlag) {
+		path, isDir, err := media.ResolveSingleFile(args[0])
+		if err != nil {
+			return fmt.Errorf("discover images: %w", err)
+		}
+
+		if !isDir {
+			opts.Paths = []string{path}
+			opts.InitialIndex = 0
+			opts.InitialLoad = o.loadInitial(ctx, path)
+
+			if discover.IncludeSiblings {
+				opts.SiblingsLoad = discoverSiblings(ctx, path, discover)
+			}
+
+			return nil
+		}
+	}
+
+	paths, initialIndex, err := media.Discover(ctx, args, discover)
 	if err != nil {
 		return fmt.Errorf("discover images: %w", err)
 	}
@@ -167,7 +200,49 @@ func (o *rootOptions) selectImages(
 	opts.Paths = paths
 	opts.InitialIndex = initialIndex
 
-	return o.selectStart(opts, cmd)
+	err = o.selectStart(opts, cmd)
+	if err != nil {
+		return err
+	}
+
+	opts.InitialLoad = o.loadInitial(ctx, paths[opts.InitialIndex])
+
+	return nil
+}
+
+func (o *rootOptions) loadInitial(ctx context.Context, path string) <-chan tui.LoadResult {
+	// The terminal is not probed yet. A lazy PNG reads its bytes once something
+	// needs them, so the guess costs nothing when the terminal cannot read files.
+	lazy := o.settings.protocol != kitty.ProtocolHalfblock &&
+		kitty.SupportsLocalTransport(kitty.FramingDirect)
+	result := make(chan tui.LoadResult, 1)
+
+	go func() {
+		img, err := media.LoadWithOptions(ctx, path, media.LoadOptions{LazyFilePNG: lazy})
+		result <- tui.LoadResult{Image: img, Err: err}
+	}()
+
+	return result
+}
+
+func discoverSiblings(
+	ctx context.Context,
+	path string,
+	opts media.DiscoverOptions,
+) <-chan []string {
+	siblings := make(chan []string, 1)
+
+	go func() {
+		defer close(siblings)
+
+		// Only cancellation fails, and then nothing waits for the result.
+		paths, _, err := media.DiscoverSiblings(ctx, path, opts)
+		if err == nil {
+			siblings <- paths
+		}
+	}()
+
+	return siblings
 }
 
 func (o *rootOptions) selectStart(opts *tui.Options, cmd *cobra.Command) error {

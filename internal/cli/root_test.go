@@ -238,7 +238,7 @@ func TestStartIndexMustExist(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if err := options.selectImages(&viewer, cmd, []string{dir}, nil); err != nil {
+	if err := options.selectImages(t.Context(), &viewer, cmd, []string{dir}, nil); err != nil {
 		t.Fatal(err)
 	}
 
@@ -270,12 +270,23 @@ func TestNoGalleryKeepsOnlyTheNamedImage(t *testing.T) {
 		}
 
 		imagePath := filepath.Join(dir, "a.png")
-		if err := options.selectImages(&viewer, cmd, []string{imagePath}, nil); err != nil {
+		if err := options.selectImages(
+			t.Context(),
+			&viewer,
+			cmd,
+			[]string{imagePath},
+			nil,
+		); err != nil {
 			t.Fatal(err)
 		}
 
-		if len(viewer.Paths) != test.want {
-			t.Errorf("%v: paths = %v, want %d", test.flags, viewer.Paths, test.want)
+		paths := viewer.Paths
+		if viewer.SiblingsLoad != nil {
+			paths = <-viewer.SiblingsLoad
+		}
+
+		if len(paths) != test.want {
+			t.Errorf("%v: paths = %v, want %d", test.flags, paths, test.want)
 		}
 	}
 }
@@ -616,7 +627,7 @@ func TestDiscoveryFlagsSelectAndOrderImages(t *testing.T) {
 
 		options.settings = settings
 
-		err = options.selectImages(&viewer, cmd, []string{dir}, nil)
+		err = options.selectImages(t.Context(), &viewer, cmd, []string{dir}, nil)
 		if err != nil {
 			t.Fatalf("%v: select images: %v", test.flags, err)
 		}

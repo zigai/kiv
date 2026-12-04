@@ -2,6 +2,7 @@ package media
 
 import (
 	"cmp"
+	"context"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -63,19 +64,19 @@ func ParseSortMode(s string) (SortMode, error) {
 // paths and the starting index. A single file with IncludeSiblings expands to
 // the images of its directory, starting at that file. Several arguments keep
 // their order unless opts asks for another sort mode or for Reverse.
-func Discover(paths []string, opts DiscoverOptions) ([]string, int, error) {
+func Discover(ctx context.Context, paths []string, opts DiscoverOptions) ([]string, int, error) {
 	switch len(paths) {
 	case 0:
 		return nil, 0, ErrNoImages
 	case 1:
-		return discoverSingle(paths[0], opts)
+		return discoverSingle(ctx, paths[0], opts)
 	}
 
 	seen := make(map[string]struct{}, len(paths))
 	result := make([]string, 0, len(paths))
 
 	for _, raw := range paths {
-		expanded, err := expandArgument(raw, opts)
+		expanded, err := expandArgument(ctx, raw, opts)
 		if err != nil {
 			return nil, 0, err
 		}
@@ -93,10 +94,59 @@ func Discover(paths []string, opts DiscoverOptions) ([]string, int, error) {
 	}
 
 	if opts.ordersCombined() {
-		orderPaths(result, opts)
+		if err := orderPaths(ctx, result, opts); err != nil {
+			return nil, 0, err
+		}
 	}
 
 	return result, 0, nil
+}
+
+// ResolveSingleFile resolves raw to an absolute path that exists, reporting
+// whether it names a directory.
+func ResolveSingleFile(raw string) (string, bool, error) {
+	abs, err := filepath.Abs(raw)
+	if err != nil {
+		return "", false, fmt.Errorf("resolve path %q: %w", raw, err)
+	}
+
+	info, err := os.Stat(abs)
+	if err != nil {
+		return "", false, fmt.Errorf("stat %q: %w", raw, err)
+	}
+
+	return abs, info.IsDir(), nil
+}
+
+// DiscoverSiblings lists the images in the directory of absPath, ordered by
+// opts, and the index of absPath among them. When the directory cannot be
+// listed or does not hold absPath, the list is absPath alone. Only a canceled
+// ctx yields an error.
+func DiscoverSiblings(
+	ctx context.Context,
+	absPath string,
+	opts DiscoverOptions,
+) ([]string, int, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, 0, fmt.Errorf("discover siblings of %q: %w", absPath, err)
+	}
+
+	siblings, err := listImages(ctx, filepath.Dir(absPath), opts)
+	if err == nil {
+		err = orderPaths(ctx, siblings, opts)
+	}
+
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return nil, 0, fmt.Errorf("discover siblings of %q: %w", absPath, ctxErr)
+	}
+
+	if err == nil {
+		if idx := slices.Index(siblings, absPath); idx >= 0 {
+			return siblings, idx, nil
+		}
+	}
+
+	return []string{absPath}, 0, nil
 }
 
 // NaturalCompare compares strings treating embedded unsigned integers
@@ -152,43 +202,38 @@ func (o DiscoverOptions) ordersCombined() bool {
 	return o.Reverse || o.Sort != SortName
 }
 
-func discoverSingle(raw string, opts DiscoverOptions) ([]string, int, error) {
-	abs, isDir, err := resolveArgument(raw)
+func discoverSingle(ctx context.Context, raw string, opts DiscoverOptions) ([]string, int, error) {
+	abs, isDir, err := ResolveSingleFile(raw)
 	if err != nil {
 		return nil, 0, err
 	}
 
-	if isDir {
-		imgs, err := listImages(abs, opts)
-		if err != nil {
-			return nil, 0, err
+	if !isDir {
+		if !opts.IncludeSiblings {
+			return []string{abs}, 0, nil
 		}
 
-		if len(imgs) == 0 {
-			return nil, 0, fmt.Errorf("%w in %s", ErrNoImages, raw)
-		}
-
-		orderPaths(imgs, opts)
-
-		return imgs, 0, nil
+		return DiscoverSiblings(ctx, abs, opts)
 	}
 
-	if opts.IncludeSiblings {
-		// The requested file stays viewable when its directory is unreadable.
-		if siblings, err := listImages(filepath.Dir(abs), opts); err == nil {
-			orderPaths(siblings, opts)
-
-			if idx := slices.Index(siblings, abs); idx >= 0 {
-				return siblings, idx, nil
-			}
-		}
+	imgs, err := listImages(ctx, abs, opts)
+	if err != nil {
+		return nil, 0, err
 	}
 
-	return []string{abs}, 0, nil
+	if len(imgs) == 0 {
+		return nil, 0, fmt.Errorf("%w in %s", ErrNoImages, raw)
+	}
+
+	if err := orderPaths(ctx, imgs, opts); err != nil {
+		return nil, 0, err
+	}
+
+	return imgs, 0, nil
 }
 
-func expandArgument(raw string, opts DiscoverOptions) ([]string, error) {
-	abs, isDir, err := resolveArgument(raw)
+func expandArgument(ctx context.Context, raw string, opts DiscoverOptions) ([]string, error) {
+	abs, isDir, err := ResolveSingleFile(raw)
 	if err != nil {
 		return nil, err
 	}
@@ -197,35 +242,23 @@ func expandArgument(raw string, opts DiscoverOptions) ([]string, error) {
 		return []string{abs}, nil
 	}
 
-	imgs, err := listImages(abs, opts)
+	imgs, err := listImages(ctx, abs, opts)
 	if err != nil {
 		return nil, err
 	}
 
 	if !opts.ordersCombined() {
-		orderPaths(imgs, opts)
+		if err := orderPaths(ctx, imgs, opts); err != nil {
+			return nil, err
+		}
 	}
 
 	return imgs, nil
 }
 
-func resolveArgument(raw string) (string, bool, error) {
-	abs, err := filepath.Abs(raw)
-	if err != nil {
-		return "", false, fmt.Errorf("resolve path %q: %w", raw, err)
-	}
-
-	info, err := os.Stat(abs)
-	if err != nil {
-		return "", false, fmt.Errorf("stat %q: %w", raw, err)
-	}
-
-	return abs, info.IsDir(), nil
-}
-
-func listImages(dir string, opts DiscoverOptions) ([]string, error) {
+func listImages(ctx context.Context, dir string, opts DiscoverOptions) ([]string, error) {
 	if opts.Recursive {
-		return walkImages(dir)
+		return walkImages(ctx, dir)
 	}
 
 	f, err := os.Open(dir)
@@ -250,7 +283,7 @@ func listImages(dir string, opts DiscoverOptions) ([]string, error) {
 	return imgs, nil
 }
 
-func walkImages(dir string) ([]string, error) {
+func walkImages(ctx context.Context, dir string) ([]string, error) {
 	// WalkDir does not follow a symlink root unless it ends in a separator.
 	root := strings.TrimSuffix(dir, string(filepath.Separator)) + string(filepath.Separator)
 
@@ -258,6 +291,8 @@ func walkImages(dir string) ([]string, error) {
 
 	err := filepath.WalkDir(root, func(path string, entry fs.DirEntry, err error) error {
 		switch {
+		case ctx.Err() != nil:
+			return ctx.Err()
 		case err != nil && path == root:
 			return err
 		case err != nil:
@@ -277,26 +312,42 @@ func walkImages(dir string) ([]string, error) {
 	return imgs, nil
 }
 
-func orderPaths(paths []string, opts DiscoverOptions) {
+func orderPaths(ctx context.Context, paths []string, opts DiscoverOptions) error {
+	var err error
+
 	switch opts.Sort {
 	case SortName:
 		slices.SortFunc(paths, NaturalCompare)
 	case SortMtime:
-		sortByInfo(paths, func(a, b fileStat) int { return b.modTime.Compare(a.modTime) })
+		err = sortByInfo(
+			ctx,
+			paths,
+			func(a, b fileStat) int { return b.modTime.Compare(a.modTime) },
+		)
 	case SortSize:
-		sortByInfo(paths, func(a, b fileStat) int { return cmp.Compare(b.size, a.size) })
+		err = sortByInfo(ctx, paths, func(a, b fileStat) int { return cmp.Compare(b.size, a.size) })
 	case SortNone:
+	}
+
+	if err != nil {
+		return err
 	}
 
 	if opts.Reverse {
 		slices.Reverse(paths)
 	}
+
+	return nil
 }
 
-func sortByInfo(paths []string, compare func(a, b fileStat) int) {
+func sortByInfo(ctx context.Context, paths []string, compare func(a, b fileStat) int) error {
 	stats := make(map[string]fileStat, len(paths))
 
 	for _, path := range paths {
+		if err := ctx.Err(); err != nil {
+			return fmt.Errorf("sort images: %w", err)
+		}
+
 		// Files that vanished or dangle keep a zero stat and sort last.
 		if info, err := os.Stat(path); err == nil {
 			stats[path] = fileStat{modTime: info.ModTime(), size: info.Size()}
@@ -306,6 +357,8 @@ func sortByInfo(paths []string, compare func(a, b fileStat) int) {
 	slices.SortFunc(paths, func(a, b string) int {
 		return cmp.Or(compare(stats[a], stats[b]), NaturalCompare(a, b))
 	})
+
+	return nil
 }
 
 func isDigit(b byte) bool {
