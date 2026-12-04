@@ -147,12 +147,22 @@ func UploadPNG(id uint32, pngData []byte, framing Framing) string {
 }
 
 // Place displays a previously uploaded image ID using a source pixel crop
-// stretched to the given cell box, wrapped in synchronized output and cursor
-// save/restore so Bubble Tea's cursor position is untouched.
+// stretched to the given cell box. Direct framing positions the cursor around a
+// standard placement; tmux passthrough creates a virtual placement (U=1) whose
+// position comes from [Placeholders] rendered in the pane's text grid.
 func Place(id uint32, placementID uint32, p viewport.Placement, framing Framing) string {
 	if id == 0 || placementID == 0 || p.DstCols <= 0 || p.DstRows <= 0 || p.SrcW <= 0 ||
 		p.SrcH <= 0 {
 		return ""
+	}
+
+	if framing == FramingTmuxPassthrough {
+		apc := fmt.Sprintf(
+			"\x1b_Ga=p,U=1,i=%d,x=%d,y=%d,w=%d,h=%d,c=%d,r=%d,q=2\x1b\\",
+			id, p.SrcX, p.SrcY, p.SrcW, p.SrcH, p.DstCols, p.DstRows,
+		)
+
+		return wrap(apc, framing)
 	}
 
 	apc := fmt.Sprintf(
@@ -164,7 +174,7 @@ func Place(id uint32, placementID uint32, p viewport.Placement, framing Framing)
 		"\x1b[?2026h\x1b7\x1b[%d;%dH%s\x1b8\x1b[?2026l",
 		p.DstRow+1,
 		p.DstCol+1,
-		wrap(apc, framing),
+		apc,
 	)
 }
 
@@ -173,9 +183,15 @@ func DeletePlacement(id uint32, placementID uint32, framing Framing) string {
 		return ""
 	}
 
+	if framing == FramingTmuxPassthrough {
+		apc := fmt.Sprintf("\x1b_Ga=d,d=i,i=%d,q=2\x1b\\", id)
+
+		return wrap(apc, framing)
+	}
+
 	apc := fmt.Sprintf("\x1b_Ga=d,d=i,i=%d,p=%d,q=2\x1b\\", id, placementID)
 
-	return wrap(apc, framing)
+	return apc
 }
 
 func DeleteImage(id uint32, framing Framing) string {

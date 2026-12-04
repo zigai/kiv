@@ -11,6 +11,21 @@ import (
 
 var shmSequence atomic.Uint64
 
+func writeUnnamedShm(data []byte) (*os.File, error) {
+	file, err := openUnnamedShm()
+	if err != nil {
+		return nil, err
+	}
+
+	if _, err := file.Write(data); err != nil {
+		_ = file.Close()
+
+		return nil, fmt.Errorf("write shared memory: %w", err)
+	}
+
+	return file, nil
+}
+
 // The object gets its name only once it is complete, so an interrupted or
 // abandoned conversion leaves nothing behind in /dev/shm.
 func createUnnamedShm(size int, fill func(dst []byte)) (*os.File, error) {

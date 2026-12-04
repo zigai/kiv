@@ -4,6 +4,10 @@ package kitty
 
 import "os"
 
+func writeUnnamedShm([]byte) (*os.File, error) {
+	return nil, ErrShmUnsupported
+}
+
 func createUnnamedShm(int, func(dst []byte)) (*os.File, error) {
 	return nil, ErrShmUnsupported
 }

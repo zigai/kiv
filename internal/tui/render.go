@@ -118,9 +118,25 @@ func (v *viewer) renderImageLines(cols int, rows int, fill lipgloss.Style) []str
 		return lines
 	case v.active != nil && v.protocol == kitty.ProtocolHalfblock:
 		return v.renderHalfblock(cols, rows, fill)
+	case v.framing == kitty.FramingTmuxPassthrough && v.hasActiveView():
+		return v.renderPlaceholders(cols, rows, fill)
 	default:
 		return nil
 	}
+}
+
+func (v *viewer) renderPlaceholders(cols int, rows int, fill lipgloss.Style) []string {
+	placement := v.vp.Placement()
+	lines := kitty.Placeholders(v.activeID, placement, cols, rows, canvasColor(v.bg))
+	indent := strings.Repeat(" ", max(placement.DstCol, 0))
+
+	for i, line := range lines {
+		if rest, ok := strings.CutPrefix(line, indent); ok && indent != "" {
+			lines[i] = fill.Render(indent) + rest
+		}
+	}
+
+	return lines
 }
 
 func (v *viewer) renderHalfblock(cols int, rows int, fill lipgloss.Style) []string {

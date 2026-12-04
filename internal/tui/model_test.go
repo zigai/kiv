@@ -1976,3 +1976,23 @@ func TestFastLoadNeedsNoLoadingText(t *testing.T) {
 		requireContains(t, s.raw.String()+s.advance(loadingWait/2+time.Millisecond), "a=p,i=2")
 	})
 }
+
+func TestTmuxPassthroughRendersPlaceholders(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		opts := galleryOptions(1)
+		opts.Framing = kitty.FramingTmuxPassthrough
+		s := newBubbleSession(t, opts)
+		raw := s.resize(80, 30)
+
+		requireContains(t, raw, "\x1bPtmux;", "a=p,U=1,i=16,")
+		requireContains(t, s.model.View().Content, "\x1b[38;5;16m\U0010EEEE\u0305\u0305")
+
+		// Opening an overlay replaces the placeholder grid with overlay text.
+		s.press("?")
+		requireMissing(t, s.model.View().Content, "\U0010EEEE")
+
+		// Closing the overlay restores the placeholder grid.
+		s.press("esc")
+		requireContains(t, s.model.View().Content, "\U0010EEEE\u0305\u0305")
+	})
+}

@@ -55,6 +55,23 @@ func (c chromaTerms) pixel(luma uint8) uint32 {
 	return red | green<<greenShift | blue<<blueShift | opaqueBits
 }
 
+func contiguousStraightRGBA(img image.Image) []byte {
+	switch src := img.(type) {
+	case *image.NRGBA:
+		rowBytes := src.Rect.Dx() * rgbaBytes
+		if src.Stride == rowBytes {
+			return src.Pix[:rowBytes*src.Rect.Dy()]
+		}
+	case *image.RGBA:
+		rowBytes := src.Rect.Dx() * rgbaBytes
+		if src.Stride == rowBytes && src.Opaque() {
+			return src.Pix[:rowBytes*src.Rect.Dy()]
+		}
+	}
+
+	return nil
+}
+
 func writeStraightRGBA(dst []byte, img image.Image) {
 	size := img.Bounds().Size()
 

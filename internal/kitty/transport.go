@@ -95,9 +95,18 @@ func PrepareShmRGBA(img image.Image) (*PreparedShm, error) {
 		return nil, fmt.Errorf("%w: size %dx%d", ErrInvalidUpload, size.X, size.Y)
 	}
 
-	file, err := createUnnamedShm(size.X*size.Y*rgbaBytes, func(dst []byte) {
-		writeStraightRGBA(dst, img)
-	})
+	var (
+		file *os.File
+		err  error
+	)
+
+	if pix := contiguousStraightRGBA(img); pix != nil {
+		file, err = writeUnnamedShm(pix)
+	} else {
+		file, err = createUnnamedShm(size.X*size.Y*rgbaBytes, func(dst []byte) {
+			writeStraightRGBA(dst, img)
+		})
+	}
 	if err != nil {
 		return nil, err
 	}

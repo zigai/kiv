@@ -104,13 +104,17 @@ func (v *viewer) canPlace() bool {
 	return v.active != nil && v.overlay == overlayNone && !v.paintPending
 }
 
-func (v *viewer) placeSequence() string {
-	// While the current view is being rendered, the viewport may already describe
-	// an image or rotation other than the one on screen.
+func (v *viewer) hasActiveView() bool {
 	key := v.currentUploadKey()
 	sameView := v.activeKey.path == key.path && v.activeKey.transform == key.transform
 
-	if v.activeID == 0 || !sameView || !v.canPlace() {
+	return v.activeID != 0 && sameView && v.canPlace()
+}
+
+func (v *viewer) placeSequence() string {
+	// While the current view is being rendered, the viewport may already describe
+	// an image or rotation other than the one on screen.
+	if !v.hasActiveView() {
 		return ""
 	}
 

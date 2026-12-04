@@ -11,7 +11,12 @@ import (
 	"github.com/zigai/kiv/internal/media"
 )
 
-const maxConcurrentRenders = 3
+const (
+	maxConcurrentRenders   = 3
+	minPassthroughKittyID  = 16
+	maxPassthroughKittyID  = 255
+	passthroughKittyIDSpan = maxPassthroughKittyID - minPassthroughKittyID + 1
+)
 
 // frameUpload is a transmit sequence and the shared memory object it names, if
 // any. An upload that is never sent must be discarded.
@@ -106,15 +111,55 @@ func (v *viewer) startFrameUpload(key uploadKey) tea.Cmd {
 		return nil
 	}
 
-	v.nextKittyID++
+	id := v.allocateKittyID()
 	v.renders[target] = struct{}{}
-	id, encoder := v.nextKittyID, v.encoder
+	encoder := v.encoder
 
 	return func() tea.Msg {
 		upload, err := encoder.encode(target, id)
 
 		return frameUploadedMsg{target: target, id: id, upload: upload, err: err}
 	}
+}
+
+func (v *viewer) allocateKittyID() uint32 {
+	if v.framing != kitty.FramingTmuxPassthrough {
+		v.nextKittyID++
+
+		return v.nextKittyID
+	}
+
+	// Keep passthrough image IDs in 16..255 so 256-color SGR 38;5;<id> encodes
+	// them cleanly across tmux configurations without needing 24-bit RGB passthrough.
+	for range passthroughKittyIDSpan {
+		if v.nextKittyID < minPassthroughKittyID || v.nextKittyID >= maxPassthroughKittyID {
+			v.nextKittyID = minPassthroughKittyID
+		} else {
+			v.nextKittyID++
+		}
+
+		if !v.kittyIDInUse(v.nextKittyID) {
+			return v.nextKittyID
+		}
+	}
+
+	v.nextKittyID++
+
+	return v.nextKittyID
+}
+
+func (v *viewer) kittyIDInUse(id uint32) bool {
+	if v.activeID == id {
+		return true
+	}
+
+	for _, upload := range v.uploads {
+		if upload.id == id {
+			return true
+		}
+	}
+
+	return false
 }
 
 func (v *viewer) handleFrameUploaded(msg frameUploadedMsg) tea.Cmd {

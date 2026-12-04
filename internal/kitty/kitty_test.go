@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"image"
+	"image/color"
 	"math"
 	"os"
 	"path/filepath"
@@ -382,9 +383,45 @@ func TestPlaceFormatsCropAndPassthrough(t *testing.T) {
 	}
 
 	wrapped := kitty.Place(3, 1, p, kitty.FramingTmuxPassthrough)
-	if !strings.Contains(wrapped, "\x1bPtmux;\x1b\x1b_Ga=p,i=3,p=1") ||
-		!strings.Contains(wrapped, "\x1b\x1b\\\x1b\\") {
-		t.Fatalf("expected doubled ESC inside DCS tmux passthrough: %q", wrapped)
+	wantVirtual := "\x1bPtmux;\x1b\x1b_Ga=p,U=1,i=3,x=100,y=50,w=800,h=400,c=40,r=20,q=2\x1b\x1b\\\x1b\\"
+	if wrapped != wantVirtual {
+		t.Fatalf("passthrough placement = %q, want %q", wrapped, wantVirtual)
+	}
+}
+
+func TestPlaceholdersPositionsAndEncodesID(t *testing.T) {
+	p := viewport.Placement{
+		DstCol:  3,
+		DstRow:  1,
+		DstCols: 2,
+		DstRows: 2,
+		SrcW:    100,
+		SrcH:    100,
+	}
+	bg := color.RGBA{R: 0, G: 0, B: 0, A: 255}
+
+	lines := kitty.Placeholders(16, p, 10, 4, bg)
+	if len(lines) != 4 {
+		t.Fatalf("len(lines) = %d, want 4", len(lines))
+	}
+
+	if lines[0] != "" || lines[3] != "" {
+		t.Fatalf("expected empty margin rows, got row0=%q row3=%q", lines[0], lines[3])
+	}
+
+	wantRow1 := "   \x1b[48;2;0;0;0m\x1b[38;5;16m\U0010EEEE\u0305\u0305\U0010EEEE\u0305\u030D\x1b[0m"
+	wantRow2 := "   \x1b[48;2;0;0;0m\x1b[38;5;16m\U0010EEEE\u030D\u0305\U0010EEEE\u030D\u030D\x1b[0m"
+	if lines[1] != wantRow1 {
+		t.Fatalf("row 1 = %q, want %q", lines[1], wantRow1)
+	}
+
+	if lines[2] != wantRow2 {
+		t.Fatalf("row 2 = %q, want %q", lines[2], wantRow2)
+	}
+
+	rgbLines := kitty.Placeholders(0x010203, p, 10, 4, bg)
+	if !strings.Contains(rgbLines[1], "\x1b[38;2;1;2;3m") {
+		t.Fatalf("expected 24-bit foreground for id > 255, got %q", rgbLines[1])
 	}
 }
 

@@ -47,7 +47,7 @@ build:
     set -e
     version=$(git describe --tags --dirty --always)
     commit=$(git rev-parse --short HEAD)
-    go build -ldflags "-X github.com/zigai/kiv/internal/cli.version=${version} -X github.com/zigai/kiv/internal/cli.commit=${commit}" -o bin/kiv .
+    go build -trimpath -ldflags "-X github.com/zigai/kiv/internal/cli.version=${version} -X github.com/zigai/kiv/internal/cli.commit=${commit}" -o bin/kiv .
 
 # Install the binary
 install: build && (report-install home_directory() / ".local/bin/kiv")
