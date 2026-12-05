@@ -32,6 +32,8 @@ type gpuUpload struct {
 	id       uint32
 	lastUse  uint64
 	animated bool
+	width    int
+	height   int
 	unsent   frameUpload // held back until the frame can be placed
 }
 
@@ -119,7 +121,7 @@ func (v *viewer) placeSequence() string {
 		return ""
 	}
 
-	p := v.offsetPlacement()
+	p := scaleSourceCrop(v.offsetPlacement(), v.vp.ImageW, v.vp.ImageH, v.activeW, v.activeH)
 	if v.framing == kitty.FramingTmuxPassthrough {
 		seq := kitty.Place(v.activeID, placementID, p, v.framing)
 		if seq != "" {
@@ -207,6 +209,30 @@ func cropPlacement(p viewport.Placement, dst image.Rectangle) (viewport.Placemen
 	}, true
 }
 
+func scaleSourceCrop(
+	p viewport.Placement,
+	fromW int,
+	fromH int,
+	toW int,
+	toH int,
+) viewport.Placement {
+	if toW <= 0 || toH <= 0 || fromW <= 0 || fromH <= 0 || (toW == fromW && toH == fromH) {
+		return p
+	}
+
+	x0 := p.SrcX * toW / fromW
+	x1 := (p.SrcX + p.SrcW) * toW / fromW
+	y0 := p.SrcY * toH / fromH
+	y1 := (p.SrcY + p.SrcH) * toH / fromH
+
+	p.SrcX = min(max(x0, 0), toW-1)
+	p.SrcY = min(max(y0, 0), toH-1)
+	p.SrcW = min(max(x1-p.SrcX, 1), toW-p.SrcX)
+	p.SrcH = min(max(y1-p.SrcY, 1), toH-p.SrcY)
+
+	return p
+}
+
 func (v *viewer) offsetPlacement() viewport.Placement {
 	p := v.vp.Placement()
 	p.DstCol += v.canvasInset()
@@ -244,6 +270,8 @@ func (v *viewer) hidePlacement() tea.Cmd {
 func (v *viewer) clearCanvas() tea.Cmd {
 	seq := v.deletePlacements(v.activeID, v.placedCount)
 	v.activeID = 0
+	v.activeW = 0
+	v.activeH = 0
 	v.placedCount = 0
 
 	return v.emit(seq + v.evictUploads())
@@ -276,6 +304,8 @@ func (v *viewer) showFrame() tea.Cmd {
 	prevPlaced := v.placedCount
 	v.activeID = upload.id
 	v.activeKey = key
+	v.activeW = upload.width
+	v.activeH = upload.height
 
 	if previous != v.activeID {
 		v.placedCount = 0
@@ -393,6 +423,8 @@ func (v *viewer) deleteUpload(key uploadKey) string {
 
 	if upload.id == v.activeID {
 		v.activeID = 0
+		v.activeW = 0
+		v.activeH = 0
 		v.placedCount = 0
 	}
 

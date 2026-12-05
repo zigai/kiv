@@ -25,6 +25,8 @@ const (
 type frameUpload struct {
 	seq     string
 	shmPath string
+	width   int
+	height  int
 }
 
 type renderTarget struct {
@@ -43,31 +45,45 @@ type frameUploadedMsg struct {
 type frameEncoder struct {
 	framing        kitty.Framing
 	localTransport bool
+	maxUploadBytes int64
 	shared         *sharedPixels
 }
 
 func (e frameEncoder) encode(target renderTarget, id uint32) (frameUpload, error) {
 	img, key := target.img, target.key
+	w, h := key.transform.Dimensions(img.Width, img.Height)
+	fitsBudget := e.maxUploadBytes <= 0 || int64(w)*int64(h) <= e.maxUploadBytes/4
 
-	if e.localTransport {
+	if e.localTransport && fitsBudget {
 		if path, ok := readablePNG(img, key); ok {
-			return frameUpload{seq: kitty.UploadFile(id, path)}, nil
+			return frameUpload{seq: kitty.UploadFile(id, path), width: w, height: h}, nil
 		}
 
 		pixels := img.RenderImage(key.frame, key.transform, key.bg)
 
 		// The PNG path below works without shared memory, such as when it is full.
 		if upload, err := e.shared.upload(id, pixels); err == nil {
+			upload.width, upload.height = w, h
+
 			return upload, nil
 		}
 	}
 
-	_, pngBytes, err := img.Render(key.frame, key.transform, key.bg)
+	outW, outH, pngBytes, err := img.RenderCapped(
+		key.frame,
+		key.transform,
+		key.bg,
+		e.maxUploadBytes,
+	)
 	if err != nil {
 		return frameUpload{}, fmt.Errorf("prepare upload: %w", err)
 	}
 
-	return frameUpload{seq: kitty.UploadPNG(id, pngBytes, e.framing)}, nil
+	return frameUpload{
+		seq:    kitty.UploadPNG(id, pngBytes, e.framing),
+		width:  outW,
+		height: outH,
+	}, nil
 }
 
 // readablePNG returns the path of a file that the terminal can read to show
@@ -198,6 +214,8 @@ func (v *viewer) storeUpload(msg frameUploadedMsg) *gpuUpload {
 		id:       msg.id,
 		lastUse:  v.useClock,
 		animated: msg.target.img.IsAnimated(),
+		width:    msg.upload.width,
+		height:   msg.upload.height,
 		unsent:   msg.upload,
 	}
 	v.uploads[msg.target.key] = upload

@@ -7,6 +7,7 @@ import (
 	"image/color"
 	"image/draw"
 	"image/png"
+	"math"
 	"strings"
 )
 
@@ -239,6 +240,63 @@ func (img *Image) Render(frameIdx int, tr Transform, bg Background) (image.Image
 	}
 
 	return rendered, pngBytes, nil
+}
+
+// RenderCapped behaves like [Image.Render] while downscaling the output when
+// maxBytes > 0 so decoded RGBA pixels and the PNG payload both fit within
+// maxBytes. It returns the pixel dimensions of the encoded PNG.
+func (img *Image) RenderCapped(
+	frameIdx int,
+	tr Transform,
+	bg Background,
+	maxBytes int64,
+) (int, int, []byte, error) {
+	w, h := tr.Dimensions(img.Width, img.Height)
+	maxPixels := maxBytes / rgbaPixelSize
+
+	if maxBytes <= 0 || int64(w)*int64(h) <= maxPixels {
+		_, pngBytes, err := img.Render(frameIdx, tr, bg)
+		if err != nil {
+			return 0, 0, nil, err
+		}
+
+		if maxBytes <= 0 || int64(len(pngBytes)) <= maxBytes {
+			return w, h, pngBytes, nil
+		}
+	}
+
+	dstW, dstH := fitPixelBudget(w, h, max(maxPixels, 1))
+	rendered := img.RenderImage(frameIdx, tr, bg)
+	scaled := downscaleThumbnail(rendered, !img.HasAlpha, dstW, dstH)
+
+	pngBytes, err := encodePNG(scaled, png.BestSpeed)
+	if err != nil {
+		return 0, 0, nil, fmt.Errorf("render %q: %w", img.Path, err)
+	}
+
+	return dstW, dstH, pngBytes, nil
+}
+
+func fitPixelBudget(w int, h int, maxPixels int64) (int, int) {
+	if w <= 0 || h <= 0 || int64(w)*int64(h) <= maxPixels {
+		return w, h
+	}
+
+	scale := math.Sqrt(float64(maxPixels) / (float64(w) * float64(h)))
+	dstW := max(1, int(math.Floor(float64(w)*scale)))
+	dstH := max(1, int(math.Floor(float64(h)*scale)))
+
+	for int64(dstW)*int64(dstH) > maxPixels {
+		if dstW >= dstH && dstW > 1 {
+			dstW--
+		} else if dstH > 1 {
+			dstH--
+		} else {
+			break
+		}
+	}
+
+	return dstW, dstH
 }
 
 // RenderImage is [Image.Render] without the PNG encoding.

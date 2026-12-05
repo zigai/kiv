@@ -483,40 +483,56 @@ func TestParseProtocolResponse(t *testing.T) {
 	}
 }
 
-func TestDetectFraming(t *testing.T) {
+func TestDetectTmux(t *testing.T) {
 	tests := []struct {
 		name   string
 		tmux   string
 		script string
-		want   kitty.Framing
+		want   kitty.TmuxCaps
 	}{
-		{"outside tmux", "", "exit 1", kitty.FramingDirect},
-		{"native image support", "set", "echo 1", kitty.FramingDirect},
-		{"image support off", "set", "echo 0", kitty.FramingTmuxPassthrough},
-		{"unknown format", "set", "echo", kitty.FramingTmuxPassthrough},
-		{"query fails", "set", "echo 1; exit 1", kitty.FramingTmuxPassthrough},
+		{"outside tmux", "", "exit 1", kitty.TmuxCaps{Framing: kitty.FramingDirect}},
+		{"native image support", "set", "echo 1", kitty.TmuxCaps{Framing: kitty.FramingDirect}},
+		{
+			"native image support with limit",
+			"set",
+			"echo '1 67108864'",
+			kitty.TmuxCaps{Framing: kitty.FramingDirect, MaxImageBytes: 67108864},
+		},
+		{
+			"image support off",
+			"set",
+			"echo 0",
+			kitty.TmuxCaps{Framing: kitty.FramingTmuxPassthrough},
+		},
+		{"unknown format", "set", "echo", kitty.TmuxCaps{Framing: kitty.FramingTmuxPassthrough}},
+		{
+			"query fails",
+			"set",
+			"echo 1; exit 1",
+			kitty.TmuxCaps{Framing: kitty.FramingTmuxPassthrough},
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			fakeTmux(t, tt.script)
 			t.Setenv("TMUX", tt.tmux)
 
-			if got := kitty.DetectFraming(t.Context()); got != tt.want {
-				t.Errorf("got %d, want %d", got, tt.want)
+			if got := kitty.DetectTmux(t.Context()); got != tt.want {
+				t.Errorf("got %+v, want %+v", got, tt.want)
 			}
 		})
 	}
 }
 
-func TestDetectFramingHonorsCancellation(t *testing.T) {
+func TestDetectTmuxHonorsCancellation(t *testing.T) {
 	fakeTmux(t, "echo 1")
 	t.Setenv("TMUX", "set")
 
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 
-	if got := kitty.DetectFraming(ctx); got != kitty.FramingTmuxPassthrough {
-		t.Errorf("got %d, want tmux passthrough", got)
+	if got := kitty.DetectTmux(ctx); got.Framing != kitty.FramingTmuxPassthrough {
+		t.Errorf("got %+v, want tmux passthrough", got)
 	}
 }
 

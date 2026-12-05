@@ -42,6 +42,12 @@ const (
 // FramingDirect is the default zero value.
 type Framing int
 
+// TmuxCaps describes how Kitty graphics behave inside the current tmux server.
+type TmuxCaps struct {
+	Framing       Framing
+	MaxImageBytes int64 // 0 when unknown or unbounded
+}
+
 // WindowSize is the size of a terminal in cells and of one cell in pixels.
 type WindowSize struct {
 	Cols, Rows   int // 0 when the terminal does not report its size
@@ -76,24 +82,38 @@ func DetectCellPixels(fd int) (int, int) {
 	return size.CellW, size.CellH
 }
 
-// DetectFraming reports how Kitty escape sequences must be framed. Inside a tmux
-// server compiled with native image support (#{image_support} == 1), direct APC
-// sequences are preferred so tmux handles clipping, popups, and GPU-crop reuse.
-func DetectFraming(ctx context.Context) Framing {
+// DetectTmux reports how Kitty escape sequences must be framed and any image
+// size limit enforced by tmux. Inside a tmux server compiled with native image
+// support (#{image_support} == 1), direct APC sequences are preferred so tmux
+// handles clipping, popups, and GPU-crop reuse.
+func DetectTmux(ctx context.Context) TmuxCaps {
 	if os.Getenv("TMUX") == "" {
-		return FramingDirect
+		return TmuxCaps{Framing: FramingDirect, MaxImageBytes: 0}
 	}
 
 	queryCtx, cancel := context.WithTimeout(ctx, tmuxQueryLimit)
 	defer cancel()
 
-	out, err := exec.CommandContext(queryCtx, "tmux", "display-message", "-p", "#{image_support}").
-		Output()
-	if err == nil && strings.TrimSpace(string(out)) == "1" {
-		return FramingDirect
+	out, err := exec.CommandContext(
+		queryCtx, "tmux", "display-message", "-p", "#{image_support} #{image-size-limit}",
+	).Output()
+	if err != nil {
+		return TmuxCaps{Framing: FramingTmuxPassthrough, MaxImageBytes: 0}
 	}
 
-	return FramingTmuxPassthrough
+	fields := strings.Fields(string(out))
+	if len(fields) == 0 || fields[0] != "1" {
+		return TmuxCaps{Framing: FramingTmuxPassthrough, MaxImageBytes: 0}
+	}
+
+	var maxBytes int64
+	if len(fields) >= 2 {
+		if n, err := strconv.ParseInt(fields[1], 10, 64); err == nil && n > 0 {
+			maxBytes = n
+		}
+	}
+
+	return TmuxCaps{Framing: FramingDirect, MaxImageBytes: maxBytes}
 }
 
 // UploadPNG encodes a PNG payload into chunked Kitty graphics transmit

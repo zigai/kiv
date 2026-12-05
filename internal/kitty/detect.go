@@ -82,7 +82,7 @@ func ProbeTerminal(fd int, requested Protocol, framing Framing) TerminalCaps {
 	case ProtocolAuto:
 	}
 
-	// Inside tmux, DetectFraming picks direct framing only when tmux itself
+	// Inside tmux, DetectTmux picks direct framing only when tmux itself
 	// handles Kitty images.
 	if os.Getenv("TMUX") != "" && framing == FramingDirect {
 		return TerminalCaps{Protocol: ProtocolKitty, LocalTransport: false}

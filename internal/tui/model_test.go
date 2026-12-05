@@ -2034,3 +2034,40 @@ func TestHalfblockInfoOverlayKeepsImageVisible(t *testing.T) {
 		}
 	})
 }
+
+func TestMaxUploadBytesDownscalesUploadAndScalesCrop(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		opts := bytesOptions(
+			map[string][]byte{
+				"huge.png": pngData(t, 800, 400, color.RGBA{R: 40, G: 120, B: 200, A: 255}),
+			},
+			"huge.png",
+		)
+		opts.MaxUploadBytes = 400 * 200 * 4
+		s := newBubbleSession(t, opts)
+		raw := s.resize(80, 30)
+
+		// Footer keeps original dimensions while the uploaded PNG and source crop fit the budget.
+		requireContains(t, s.footer(), "800×400")
+		requireContains(t, raw, "w=400,h=200")
+
+		matches := uploadPayload.FindStringSubmatch(raw)
+		if len(matches) < 2 {
+			t.Fatalf("missing uploaded PNG payload in %q", raw)
+		}
+
+		decoded, err := base64.StdEncoding.DecodeString(matches[1])
+		if err != nil {
+			t.Fatalf("decode upload base64: %v", err)
+		}
+
+		cfg, err := png.DecodeConfig(bytes.NewReader(decoded))
+		if err != nil {
+			t.Fatalf("decode uploaded PNG config: %v", err)
+		}
+
+		if int64(cfg.Width)*int64(cfg.Height)*4 > opts.MaxUploadBytes {
+			t.Fatalf("uploaded %dx%d exceeds budget %d", cfg.Width, cfg.Height, opts.MaxUploadBytes)
+		}
+	})
+}

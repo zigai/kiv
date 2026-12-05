@@ -109,7 +109,9 @@ func (o *rootOptions) view(
 	opts.CellW, opts.CellH = size.CellW, size.CellH
 	opts.CellDetector = func() (int, int) { return kitty.DetectCellPixels(fd) }
 
-	opts.Framing = kitty.DetectFraming(ctx)
+	tmux := kitty.DetectTmux(ctx)
+	opts.Framing = tmux.Framing
+	opts.MaxUploadBytes = tmux.MaxImageBytes
 	caps := kitty.ProbeTerminal(fd, opts.Protocol, opts.Framing)
 	opts.ProtocolFallback = opts.Protocol == kitty.ProtocolAuto &&
 		caps.Protocol == kitty.ProtocolHalfblock
