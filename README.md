@@ -1,6 +1,7 @@
 # kiv
 
 [![tests](https://img.shields.io/github/actions/workflow/status/zigai/kiv/test.yml?branch=master&label=tests&labelColor=30363d)](https://github.com/zigai/kiv/actions/workflows/test.yml)
+[![release](https://img.shields.io/github/v/release/zigai/kiv?label=release&color=blue&logo=github&labelColor=30363d)](https://github.com/zigai/kiv/releases/latest)
 [![go](https://img.shields.io/github/go-mod/go-version/zigai/kiv?label=&logo=go&logoColor=white&labelColor=30363d)](go.mod)
 [![license](https://img.shields.io/github/license/zigai/kiv?label=license&labelColor=30363d)](LICENSE)
 
@@ -72,34 +73,6 @@ Press `?` inside the viewer for the full keybinding overlay.
 - **Built-in:** PNG, JPEG, GIF, WebP, BMP, TIFF, and ICO.
 - **Via external tools:** SVG (`rsvg-convert` or `magick`), and AVIF, HEIC, HEIF, and animated WebP (`magick` or `ffmpeg`).
 
-## Configuration
-
-`kiv` reads `~/.config/kiv/config.toml`, `KIV_*` environment variables, and CLI flags in that order. Pass `--config <path>` to layer another file on top, or `--no-config` to ignore files on disk. Run `kiv --init-config` to write a starter file with every setting and keybinding.
-
-Settings sit in the `[viewer]`, `[gallery]`, `[actions]`, `[theme]`, and `[keys]` tables. Environment variables join the table and key with an underscore, such as `KIV_VIEWER_BORDERLESS=true`.
-
-```toml
-[viewer]
-bg = "dark"
-borderless = false
-zoom_step = 1.25
-
-[gallery]
-sort = "name"
-
-[actions]
-confirm_trash = true
-
-[theme]
-accent = "#e5e5e5"
-
-[keys]
-quit = ["q"]
-trash = []
-```
-
-Setting a key to `[]` unbinds it. `ctrl+c` and `esc` are reserved.
-
 ## Commands
 
 ```text
@@ -144,6 +117,34 @@ Actions:
   -V, --version                          Print version
       --help                             Show help
 ```
+
+## Configuration
+
+`kiv` reads `~/.config/kiv/config.toml`, `KIV_*` environment variables, and CLI flags in that order. Pass `--config <path>` to layer another file on top, or `--no-config` to ignore files on disk. Run `kiv --init-config` to write a starter file with every setting and keybinding.
+
+Settings sit in the `[viewer]`, `[gallery]`, `[actions]`, `[theme]`, and `[keys]` tables. Environment variables join the table and key with an underscore, such as `KIV_VIEWER_BORDERLESS=true`.
+
+```toml
+[viewer]
+bg = "dark"
+borderless = false
+zoom_step = 1.25
+
+[gallery]
+sort = "name"
+
+[actions]
+confirm_trash = true
+
+[theme]
+accent = "#e5e5e5"
+
+[keys]
+quit = ["q"]
+trash = []
+```
+
+Setting a key to `[]` unbinds it. `ctrl+c` and `esc` are reserved.
 
 ## License
 
