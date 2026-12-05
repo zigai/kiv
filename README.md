@@ -4,7 +4,7 @@
 [![go](https://img.shields.io/github/go-mod/go-version/zigai/kiv?label=&logo=go&logoColor=white&labelColor=30363d)](go.mod)
 [![license](https://img.shields.io/github/license/zigai/kiv?label=license&labelColor=30363d)](LICENSE)
 
-`kiv` is a terminal image viewer for Kitty, Ghostty, and WezTerm, with 24-bit half-block fallback in other terminals.
+`kiv` is a terminal image viewer for the Kitty graphics protocol, with 24-bit half-block fallback.
 
 - **Inspect and transform:** Zoom at the cursor, pan, rotate, flip, and view EXIF metadata over the image.
 - **Compare revisions:** Lock the viewport to flip between two images at the same zoom and position.
@@ -72,6 +72,34 @@ Press `?` inside the viewer for the full keybinding overlay.
 - **Built-in:** PNG, JPEG, GIF, WebP, BMP, TIFF, and ICO.
 - **Via external tools:** SVG (`rsvg-convert` or `magick`), and AVIF, HEIC, HEIF, and animated WebP (`magick` or `ffmpeg`).
 
+## Configuration
+
+`kiv` reads `~/.config/kiv/config.toml`, `KIV_*` environment variables, and CLI flags in that order. Pass `--config <path>` to layer another file on top, or `--no-config` to ignore files on disk. Run `kiv --init-config` to write a starter file with every setting and keybinding.
+
+Settings sit in the `[viewer]`, `[gallery]`, `[actions]`, `[theme]`, and `[keys]` tables. Environment variables join the table and key with an underscore, such as `KIV_VIEWER_BORDERLESS=true`.
+
+```toml
+[viewer]
+bg = "dark"
+borderless = false
+zoom_step = 1.25
+
+[gallery]
+sort = "name"
+
+[actions]
+confirm_trash = true
+
+[theme]
+accent = "#e5e5e5"
+
+[keys]
+quit = ["q"]
+trash = []
+```
+
+Setting a key to `[]` unbinds it. `ctrl+c` and `esc` are reserved.
+
 ## Commands
 
 ```text
@@ -103,6 +131,11 @@ Gallery:
       --reverse                          Reverse discovered sort order
   -i, --index <n>                        Start at image index (>= 0)
       --no-gallery                       Disable sibling image discovery
+
+Config:
+      --config <path>                    Load extra config file
+      --no-config                        Ignore config files on disk
+      --init-config                      Write default config file
 
 Actions:
       --fit-size <cols>x<rows>           Print popup dimensions for terminal

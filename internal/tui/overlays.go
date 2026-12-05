@@ -46,51 +46,113 @@ type infoRow struct {
 	value string
 }
 
-func helpColumns() [][]helpSection {
+func (v *viewer) helpColumns() [][]helpSection {
+	k := v.keys
+
 	return [][]helpSection{
 		{
 			{title: "Zoom & Pan", items: []helpItem{
-				{key: "wheel + -", desc: "Zoom (wheel at cursor)"},
-				{key: "drag arrows", desc: "Pan, also hjkl"},
-				{key: "shift+arrows", desc: "Fine pan, also HJKL"},
-				{key: "0 / f", desc: "Fit to window"},
-				{key: "w / e", desc: "Fit width / height"},
-				{key: "1", desc: "1:1 native pixels"},
+				{
+					key:  "wheel " + pairKeys(k.ZoomIn, k.ZoomOut, " "),
+					desc: "Zoom (wheel at cursor)",
+				},
+				{
+					key:  "drag " + dirKeys(k.PanLeft, k.PanDown, k.PanUp, k.PanRight, "arrows"),
+					desc: "Pan",
+				},
+				{
+					key: dirKeys(
+						k.FinePanLeft,
+						k.FinePanDown,
+						k.FinePanUp,
+						k.FinePanRight,
+						"shift+arrows",
+					),
+					desc: "Fine pan",
+				},
+				{key: joinKeys(k.Fit), desc: "Fit to window"},
+				{key: pairKeys(k.FitWidth, k.FitHeight, " / "), desc: "Fit width / height"},
+				{key: joinKeys(k.Native), desc: "1:1 native pixels"},
 			}},
 			{title: "View & Animation", items: []helpItem{
-				{key: "r / R", desc: "Rotate right / left"},
-				{key: "x / X", desc: "Flip horiz. / vertical"},
-				{key: "t", desc: "Cycle background"},
-				{key: "a", desc: "Play / pause animation"},
-				{key: ", / .", desc: "Previous / next frame"},
-				{key: "i", desc: "Image info & EXIF"},
-				{key: "tab", desc: "Toggle borderless"},
+				{key: pairKeys(k.RotateCW, k.RotateCCW, " / "), desc: "Rotate right / left"},
+				{key: pairKeys(k.FlipH, k.FlipV, " / "), desc: "Flip horiz. / vertical"},
+				{key: joinKeys(k.CycleBG), desc: "Cycle background"},
+				{key: joinKeys(k.TogglePlay), desc: "Play / pause animation"},
+				{key: pairKeys(k.PrevFrame, k.NextFrame, " / "), desc: "Previous / next frame"},
+				{key: joinKeys(k.Info), desc: "Image info & EXIF"},
+				{key: joinKeys(k.Borderless), desc: "Toggle borderless"},
 			}},
 		},
 		{
 			{title: "Gallery & Jump", items: []helpItem{
-				{key: "[ ] / p n", desc: "Previous / next image"},
-				{key: "g / G", desc: "First / last image"},
-				{key: "/", desc: "Jump to or filter"},
-				{key: "space / b", desc: "Compare, keeps view"},
-				{key: "m", desc: "Set compare anchor"},
+				{key: pairKeys(k.PrevImage, k.NextImage, " / "), desc: "Previous / next image"},
+				{key: pairKeys(k.FirstImage, k.LastImage, " / "), desc: "First / last image"},
+				{key: joinKeys(k.Jump), desc: "Jump to or filter"},
+				{key: joinKeys(k.Compare), desc: "Compare, keeps view"},
+				{key: joinKeys(k.SetAnchor), desc: "Set compare anchor"},
 			}},
 			{title: "Actions", items: []helpItem{
-				{key: "s / *", desc: "Mark / unmark image"},
-				{key: "d / delete", desc: "Move to trash"},
-				{key: "y / Y", desc: "Copy path / image"},
-				{key: "o", desc: "Open externally"},
-				{key: "ctrl+r", desc: "Reload image"},
-				{key: "W", desc: "Toggle live watch"},
-				{key: "?", desc: "Toggle help"},
-				{key: "q / esc", desc: "Quit / close overlay"},
+				{key: joinKeys(k.Mark), desc: "Mark / unmark image"},
+				{key: joinKeys(k.Trash), desc: "Move to trash"},
+				{key: pairKeys(k.CopyPath, k.CopyImage, " / "), desc: "Copy path / image"},
+				{key: joinKeys(k.OpenExternal), desc: "Open externally"},
+				{key: joinKeys(k.Reload), desc: "Reload image"},
+				{key: joinKeys(k.Watch), desc: "Toggle live watch"},
+				{key: joinKeys(k.Help), desc: "Toggle help"},
+				{
+					key:  joinKeys(append(append([]string(nil), k.Quit...), "esc")),
+					desc: "Quit / close overlay",
+				},
 			}},
 		},
 	}
 }
 
+func joinKeys(keys []string) string {
+	var clean []string
+	for _, raw := range keys {
+		if key := strings.TrimSpace(raw); key != "" {
+			clean = append(clean, key)
+		}
+	}
+
+	if len(clean) == 0 {
+		return "—"
+	}
+
+	return strings.Join(clean, " / ")
+}
+
+func firstKey(keys []string) string {
+	for _, raw := range keys {
+		if key := strings.TrimSpace(raw); key != "" {
+			return key
+		}
+	}
+
+	return "—"
+}
+
+func pairKeys(a []string, b []string, sep string) string {
+	return firstKey(a) + sep + firstKey(b)
+}
+
+func dirKeys(left []string, down []string, up []string, right []string, fallback string) string {
+	parts := []string{firstKey(left), firstKey(down), firstKey(up), firstKey(right)}
+	if strings.Join(parts, ",") == "left,down,up,right" {
+		return fallback
+	}
+
+	if strings.Join(parts, ",") == "H,J,K,L" {
+		return fallback
+	}
+
+	return strings.Join(parts, "")
+}
+
 func (v *viewer) renderHelpLines(cols int, rows int) []string {
-	columns := helpColumns()
+	columns := v.helpColumns()
 	left, right := v.renderHelpColumn(columns[0]), v.renderHelpColumn(columns[1])
 
 	var block []string

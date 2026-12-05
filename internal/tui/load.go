@@ -234,7 +234,7 @@ func (v *viewer) display(img *media.Image) tea.Cmd {
 		cmds = append(cmds, v.setStatus("reloaded"))
 	}
 
-	return tea.Batch(append(cmds, v.restartAnimation(), v.prefetchAdjacent())...)
+	return tea.Batch(append(cmds, v.restartAnimation(v.autoplay), v.prefetchAdjacent())...)
 }
 
 func (v *viewer) failDisplay(err error) tea.Cmd {

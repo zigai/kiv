@@ -53,7 +53,18 @@ func (o *rootOptions) runViewer(
 		StartBorderless: o.borderless,
 		StartWatch:      o.watch,
 		StartBackground: o.settings.background,
+		Keys:            &o.cfg.Keys,
+		Theme:           &o.cfg.Theme,
+		ZoomStep:        o.cfg.Viewer.ZoomStep,
+		PanStep:         o.cfg.Viewer.PanStep,
+		FinePanStep:     o.cfg.Viewer.FinePanStep,
+		NoAutoplay:      !o.cfg.Viewer.Autoplay,
+		NoConfirmTrash:  !o.cfg.Actions.ConfirmTrash,
 		Protocol:        o.settings.protocol,
+	}
+
+	if len(o.cfg.Actions.Opener) > 0 {
+		opts.Opener = tui.NewExternalOpener(o.cfg.Actions.Opener)
 	}
 
 	// Images load while the terminal is probed, and nothing needs them after the

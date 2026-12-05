@@ -11,10 +11,10 @@ import (
 
 type animTickMsg struct{ seq uint64 }
 
-func (v *viewer) restartAnimation() tea.Cmd {
+func (v *viewer) restartAnimation(play bool) tea.Cmd {
 	v.animFrame = 0
 	v.animLoops = 0
-	v.animPlaying = v.animated()
+	v.animPlaying = v.animated() && play
 
 	return tea.Batch(v.showFrame(), v.scheduleFrame())
 }
@@ -105,7 +105,7 @@ func (v *viewer) togglePlayback() tea.Cmd {
 	status := v.setStatus("playing")
 
 	if v.active.LoopCount > 0 && v.animLoops >= v.active.LoopCount {
-		return tea.Batch(v.restartAnimation(), status)
+		return tea.Batch(v.restartAnimation(true), status)
 	}
 
 	v.animPlaying = true

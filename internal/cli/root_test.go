@@ -44,6 +44,9 @@ func (r untouchedReader) Read([]byte) (int, error) {
 func TestMain(m *testing.M) {
 	cobra.EnableCommandSorting = false
 
+	_ = os.Setenv("XDG_CONFIG_HOME", "/nonexistent-kiv-test-xdg")
+	_ = os.Setenv("XDG_CONFIG_DIRS", "/nonexistent-kiv-test-xdg")
+
 	os.Exit(m.Run())
 }
 
@@ -100,7 +103,7 @@ func TestHelpGroupsCoverEveryFlag(t *testing.T) {
 	}
 
 	prev := -1
-	for _, heading := range []string{"\nViewer:\n", "\nGallery:\n", "\nActions:\n", "--help"} {
+	for _, heading := range []string{"\nViewer:\n", "\nGallery:\n", "\nConfig:\n", "\nActions:\n", "--help"} {
 		idx := strings.Index(stdout, heading)
 		if idx <= prev {
 			t.Errorf("expected %q after offset %d in:\n%s", heading, prev, stdout)
@@ -694,5 +697,202 @@ func TestBorderlessFitSizeLeavesNoRoomForChrome(t *testing.T) {
 	)
 	if err != nil || strings.TrimSpace(stdout) != "90 23" {
 		t.Fatalf("stdout = %q, err = %v, want 90 23", stdout, err)
+	}
+}
+
+func TestConfigPrecedenceAndErrors(t *testing.T) {
+	xdg := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", xdg)
+	t.Setenv("XDG_CONFIG_DIRS", t.TempDir())
+
+	cfgDir := filepath.Join(xdg, "kiv")
+	if err := os.MkdirAll(cfgDir, 0o755); err != nil {
+		t.Fatalf("mkdir %s: %v", cfgDir, err)
+	}
+
+	cfgPath := filepath.Join(cfgDir, "config.toml")
+	if err := os.WriteFile(cfgPath, []byte("[viewer]\nborderless = true\n"), 0o600); err != nil {
+		t.Fatalf("write config: %v", err)
+	}
+
+	img := pngBytes(t, 1600, 800)
+
+	// User config sets borderless = true -> 90 23.
+	stdout, stderr, code := runCLI(t, bytes.NewReader(img), "--fit-size", "100x30:10x20", "-")
+	if code != 0 || stderr != "" || strings.TrimSpace(stdout) != "90 23" {
+		t.Fatalf("user config: code=%d stdout=%q stderr=%q, want 90 23", code, stdout, stderr)
+	}
+
+	// Explicit --borderless=false overrides config file -> 90 25 (with chrome).
+	stdout, stderr, code = runCLI(
+		t,
+		bytes.NewReader(img),
+		"--fit-size",
+		"100x30:10x20",
+		"--borderless=false",
+		"-",
+	)
+	if code != 0 || stderr != "" || strings.TrimSpace(stdout) != "90 25" {
+		t.Fatalf("flag override: code=%d stdout=%q stderr=%q, want 90 25", code, stdout, stderr)
+	}
+
+	// --no-config ignores user config file -> 90 25.
+	stdout, stderr, code = runCLI(
+		t,
+		bytes.NewReader(img),
+		"--no-config",
+		"--fit-size",
+		"100x30:10x20",
+		"-",
+	)
+	if code != 0 || stderr != "" || strings.TrimSpace(stdout) != "90 25" {
+		t.Fatalf("--no-config: code=%d stdout=%q stderr=%q, want 90 25", code, stdout, stderr)
+	}
+
+	// Explicit --config applies on top of --no-config -> 90 23.
+	extraPath := filepath.Join(t.TempDir(), "extra.toml")
+	if err := os.WriteFile(extraPath, []byte("[viewer]\nborderless = true\n"), 0o600); err != nil {
+		t.Fatalf("write extra config: %v", err)
+	}
+
+	stdout, stderr, code = runCLI(
+		t,
+		bytes.NewReader(img),
+		"--no-config",
+		"--config",
+		extraPath,
+		"--fit-size",
+		"100x30:10x20",
+		"-",
+	)
+	if code != 0 || stderr != "" || strings.TrimSpace(stdout) != "90 23" {
+		t.Fatalf("--config: code=%d stdout=%q stderr=%q, want 90 23", code, stdout, stderr)
+	}
+
+	// Environment overrides defaults and the config file; flags override the environment.
+	if err := os.WriteFile(cfgPath, []byte("[viewer]\nborderless = false\n"), 0o600); err != nil {
+		t.Fatalf("write config: %v", err)
+	}
+
+	t.Setenv("KIV_VIEWER_BORDERLESS", "true")
+
+	stdout, stderr, code = runCLI(t, bytes.NewReader(img), "--fit-size", "100x30:10x20", "-")
+	if code != 0 || stderr != "" || strings.TrimSpace(stdout) != "90 23" {
+		t.Fatalf("env: code=%d stdout=%q stderr=%q, want 90 23", code, stdout, stderr)
+	}
+
+	stdout, stderr, code = runCLI(
+		t,
+		bytes.NewReader(img),
+		"--fit-size",
+		"100x30:10x20",
+		"--borderless=false",
+		"-",
+	)
+	if code != 0 || stderr != "" || strings.TrimSpace(stdout) != "90 25" {
+		t.Fatalf("flag over env: code=%d stdout=%q stderr=%q, want 90 25", code, stdout, stderr)
+	}
+}
+
+func TestBrokenConfigFailsWithoutUsageError(t *testing.T) {
+	xdg := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", xdg)
+	t.Setenv("XDG_CONFIG_DIRS", t.TempDir())
+
+	cfgDir := filepath.Join(xdg, "kiv")
+	if err := os.MkdirAll(cfgDir, 0o755); err != nil {
+		t.Fatalf("mkdir %s: %v", cfgDir, err)
+	}
+
+	cfgPath := filepath.Join(cfgDir, "config.toml")
+	img := pngBytes(t, 1600, 800)
+
+	for _, test := range []struct {
+		name string
+		toml string
+		want string
+	}{
+		{"unknown key", "unknown_setting = true\n", "unknown_setting"},
+		{"unknown viewer key", "[viewer]\nnope = true\n", "nope"},
+		{"invalid viewer value", "[viewer]\nzoom_step = 0.5\n", "zoom_step"},
+		{"invalid theme value", "[theme]\naccent = \"not-a-color\"\n", "accent"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			if err := os.WriteFile(cfgPath, []byte(test.toml), 0o600); err != nil {
+				t.Fatalf("write config: %v", err)
+			}
+
+			_, stderr, code := runCLI(t, bytes.NewReader(img), "--fit-size", "100x30:10x20", "-")
+			if code != 1 || strings.Contains(stderr, "Usage:") ||
+				!strings.Contains(stderr, test.want) {
+				t.Fatalf("code=%d stderr=%q, want exit 1 mentioning %q", code, stderr, test.want)
+			}
+
+			stdout, stderr, code := runCLI(t, nil, "--version")
+			if code != 0 || stderr != "" || !strings.Contains(stdout, "kiv") {
+				t.Fatalf("--version: code=%d stdout=%q stderr=%q", code, stdout, stderr)
+			}
+
+			stdout, stderr, code = runCLI(t, nil, "--completion", "bash")
+			if code != 0 || stderr != "" || stdout == "" {
+				t.Fatalf("--completion: code=%d stderr=%q", code, stderr)
+			}
+		})
+	}
+}
+
+func TestInitConfig(t *testing.T) {
+	xdg := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", xdg)
+	t.Setenv("XDG_CONFIG_DIRS", t.TempDir())
+
+	want := filepath.Join(xdg, "kiv", "config.toml")
+
+	stdout, stderr, code := runCLI(t, untouchedReader{t: t}, "--init-config")
+	if code != 0 || stderr != "" || stdout != want+"\n" {
+		t.Fatalf("--init-config: code=%d stdout=%q stderr=%q, want %q", code, stdout, stderr, want)
+	}
+
+	generated, err := os.ReadFile(want)
+	if err != nil {
+		t.Fatalf("read generated config: %v", err)
+	}
+
+	img := pngBytes(t, 1600, 800)
+
+	stdout, stderr, code = runCLI(t, bytes.NewReader(img), "--fit-size", "100x30:10x20", "-")
+	if code != 0 || stderr != "" || strings.TrimSpace(stdout) != "90 25" {
+		t.Fatalf("generated config: code=%d stdout=%q stderr=%q, want 90 25", code, stdout, stderr)
+	}
+
+	if err := os.WriteFile(want, append(generated, "# edited\n"...), 0o600); err != nil {
+		t.Fatalf("edit config: %v", err)
+	}
+
+	edited, err := os.ReadFile(want)
+	if err != nil {
+		t.Fatalf("read edited config: %v", err)
+	}
+
+	stdout, stderr, code = runCLI(t, nil, "--init-config")
+	if code != 1 || stdout != "" || !strings.Contains(stderr, "already exists") ||
+		strings.Contains(stderr, "Usage:") {
+		t.Fatalf("second --init-config: code=%d stdout=%q stderr=%q", code, stdout, stderr)
+	}
+
+	after, err := os.ReadFile(want)
+	if err != nil || !bytes.Equal(after, edited) {
+		t.Fatalf("existing config was overwritten: err=%v", err)
+	}
+
+	custom := filepath.Join(t.TempDir(), "custom.toml")
+
+	stdout, stderr, code = runCLI(t, nil, "--init-config", "--config", custom)
+	if code != 0 || stderr != "" || stdout != custom+"\n" {
+		t.Fatalf("--init-config --config: code=%d stdout=%q stderr=%q", code, stdout, stderr)
+	}
+
+	if _, err := os.Stat(custom); err != nil {
+		t.Fatalf("custom config not written: %v", err)
 	}
 }

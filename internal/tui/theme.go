@@ -2,24 +2,24 @@ package tui
 
 import (
 	"image/color"
+	"strconv"
 	"strings"
 	"unicode"
 
 	"charm.land/lipgloss/v2"
 
+	"github.com/zigai/kiv/internal/config"
 	"github.com/zigai/kiv/internal/media"
 )
 
 const (
-	colorBg      = "#000000"
-	colorBorder  = "#3a3a3a"
-	colorDim     = "#6e6e6e"
-	colorMuted   = "#9a9a9a"
-	colorBright  = "#f2f2f2"
-	colorInverse = "#e5e5e5"
-
 	lightCanvasLevel = 0xf2
 	opaque           = 0xff
+
+	shortHexLen = 4
+	longHexLen  = 7
+	hexBase     = 16
+	nibbleBits  = 4
 )
 
 type uiStyles struct {
@@ -32,20 +32,33 @@ type uiStyles struct {
 	helpKey lipgloss.Style
 }
 
-func defaultStyles() uiStyles {
-	bg := lipgloss.Color(colorBg)
-	base := lipgloss.NewStyle().Background(bg)
+func buildStyles(theme config.ThemeConfig) uiStyles {
+	terminalBG := config.IsTerminalBG(strings.TrimSpace(theme.BG))
+	base := lipgloss.NewStyle()
+
+	if !terminalBG {
+		base = base.Background(lipgloss.Color(theme.BG))
+	}
+
+	pillFG := lipgloss.Color("#000000")
+
+	switch {
+	case strings.TrimSpace(theme.AccentFG) != "":
+		pillFG = lipgloss.Color(theme.AccentFG)
+	case !terminalBG:
+		pillFG = lipgloss.Color(theme.BG)
+	}
 
 	return uiStyles{
 		base:    base,
-		border:  base.Foreground(lipgloss.Color(colorBorder)),
-		bright:  base.Foreground(lipgloss.Color(colorBright)),
-		muted:   base.Foreground(lipgloss.Color(colorMuted)),
-		dim:     base.Foreground(lipgloss.Color(colorDim)),
-		helpKey: base.Foreground(lipgloss.Color(colorBright)).Bold(true),
+		border:  base.Foreground(lipgloss.Color(theme.Border)),
+		bright:  base.Foreground(lipgloss.Color(theme.FG)),
+		muted:   base.Foreground(lipgloss.Color(theme.Muted)),
+		dim:     base.Foreground(lipgloss.Color(theme.Dim)),
+		helpKey: base.Foreground(lipgloss.Color(theme.FG)).Bold(true),
 		pill: lipgloss.NewStyle().
-			Foreground(bg).
-			Background(lipgloss.Color(colorInverse)).
+			Foreground(pillFG).
+			Background(lipgloss.Color(theme.Accent)).
 			Bold(true),
 	}
 }
@@ -90,13 +103,60 @@ func (s uiStyles) center(line string, width int) string {
 }
 
 // canvasColor is the margin around the image. The checkerboard stays within the
-// image so its edges remain visible.
-func canvasColor(bg media.Background) color.RGBA {
-	if bg == media.BackgroundLight {
+// image so its edges remain visible. A terminal background is unknown, so
+// pixels blend against black there.
+func (v *viewer) canvasColor() color.RGBA {
+	if v.bg == media.BackgroundLight {
 		return color.RGBA{R: lightCanvasLevel, G: lightCanvasLevel, B: lightCanvasLevel, A: opaque}
 	}
 
-	return color.RGBA{R: 0, G: 0, B: 0, A: opaque}
+	return parseHexColor(v.theme.BG)
+}
+
+func (v *viewer) canvasFill() lipgloss.Style {
+	if v.bg == media.BackgroundLight {
+		return v.styles.base.Background(v.canvasColor())
+	}
+
+	return v.styles.base
+}
+
+// parseHexColor reads #RGB or #RRGGBB and returns black for anything else,
+// such as ANSI palette indexes whose RGB value depends on the terminal.
+func parseHexColor(text string) color.RGBA {
+	black := color.RGBA{R: 0, G: 0, B: 0, A: opaque}
+	text = strings.TrimSpace(text)
+
+	if !strings.HasPrefix(text, "#") {
+		return black
+	}
+
+	var channels [3]uint8
+
+	switch len(text) {
+	case shortHexLen:
+		for i := range channels {
+			n, err := strconv.ParseUint(text[i+1:i+2], hexBase, 8)
+			if err != nil {
+				return black
+			}
+
+			channels[i] = uint8(n<<nibbleBits | n)
+		}
+	case longHexLen:
+		for i := range channels {
+			n, err := strconv.ParseUint(text[1+2*i:3+2*i], hexBase, 8)
+			if err != nil {
+				return black
+			}
+
+			channels[i] = uint8(n)
+		}
+	default:
+		return black
+	}
+
+	return color.RGBA{R: channels[0], G: channels[1], B: channels[2], A: opaque}
 }
 
 func centerOffset(outer int, inner int) int {

@@ -9,6 +9,7 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 
+	"github.com/zigai/kiv/internal/config"
 	"github.com/zigai/kiv/internal/kitty"
 	"github.com/zigai/kiv/internal/media"
 	"github.com/zigai/kiv/internal/sys"
@@ -49,6 +50,13 @@ type Options struct {
 	StartBorderless  bool
 	StartWatch       bool
 	StartBackground  media.Background
+	Keys             *config.KeysConfig
+	Theme            *config.ThemeConfig
+	ZoomStep         float64
+	PanStep          float64
+	FinePanStep      float64
+	NoAutoplay       bool
+	NoConfirmTrash   bool
 	Protocol         kitty.Protocol // ProtocolAuto selects ProtocolKitty
 	ProtocolFallback bool           // detection found no Kitty graphics support
 	Framing          kitty.Framing
@@ -155,6 +163,12 @@ type viewer struct {
 	height           int
 	homeDir          string
 	styles           uiStyles
+	theme            config.ThemeConfig
+	zoomStep         float64
+	panStep          float64
+	finePanStep      float64
+	autoplay         bool
+	confirmTrash     bool
 
 	cellDetector  func() (int, int)
 	loader        func(context.Context, string) (*media.Image, error)
@@ -214,6 +228,9 @@ type viewer struct {
 
 	overlay     overlay
 	picker      picker
+	keys        config.KeysConfig
+	viewerKeys  map[string]func(*viewer) tea.Cmd
+	overlayKeys map[string]func(*viewer) tea.Cmd
 	trashTarget string // path awaiting trash confirmation
 	dragging    bool
 	dragLastX   int
@@ -237,6 +254,21 @@ func NewModel(ctx context.Context, opts Options) Model {
 
 	sessionCtx, cancel := context.WithCancel(ctx)
 
+	keys := config.DefaultKeys()
+	if opts.Keys != nil {
+		keys = *opts.Keys
+	}
+
+	theme := config.DefaultTheme()
+	if opts.Theme != nil {
+		theme = *opts.Theme
+	}
+
+	zoomStep := opts.ZoomStep
+	if zoomStep <= 1.0 {
+		zoomStep = defaultZoomStep
+	}
+
 	v := &viewer{
 		ctx:              sessionCtx,
 		cancel:           cancel,
@@ -257,7 +289,13 @@ func NewModel(ctx context.Context, opts Options) Model {
 		cellW:            opts.CellW,
 		cellH:            opts.CellH,
 		homeDir:          home,
-		styles:           defaultStyles(),
+		theme:            theme,
+		styles:           buildStyles(theme),
+		zoomStep:         zoomStep,
+		panStep:          positiveOr(opts.PanStep, defaultPanStep),
+		finePanStep:      positiveOr(opts.FinePanStep, defaultFinePanStep),
+		autoplay:         !opts.NoAutoplay,
+		confirmTrash:     !opts.NoConfirmTrash,
 		cellDetector:     opts.CellDetector,
 		loader:           opts.Loader,
 		opener:           opts.Opener,
@@ -276,10 +314,13 @@ func NewModel(ctx context.Context, opts Options) Model {
 			maxUploadBytes: opts.MaxUploadBytes,
 			shared:         &sharedPixels{paths: make(map[string]struct{})},
 		},
-		renders: make(map[renderTarget]struct{}),
-		uploads: make(map[uploadKey]*gpuUpload),
-		watcher: opts.Watcher,
+		renders:     make(map[renderTarget]struct{}),
+		uploads:     make(map[uploadKey]*gpuUpload),
+		watcher:     opts.Watcher,
+		keys:        keys,
+		overlayKeys: buildOverlayKeys(keys),
 	}
+	v.viewerKeys = v.buildViewerKeys()
 	v.applyDefaults()
 
 	if opts.Width > 0 && opts.Height > 0 {
@@ -361,6 +402,14 @@ func (m Model) Close() {
 	m.viewer.cancel()
 	m.viewer.closeWatcher()
 	m.viewer.encoder.shared.close()
+}
+
+func positiveOr(value float64, fallback float64) float64 {
+	if value <= 0 {
+		return fallback
+	}
+
+	return value
 }
 
 func (v *viewer) applyDefaults() {

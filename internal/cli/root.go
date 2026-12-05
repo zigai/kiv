@@ -19,6 +19,7 @@ import (
 	"github.com/spf13/pflag"
 	"golang.org/x/sys/unix"
 
+	"github.com/zigai/kiv/internal/config"
 	"github.com/zigai/kiv/internal/media"
 )
 
@@ -43,8 +44,11 @@ const (
 
 const (
 	completionFlag = "completion"
+	configFlag     = "config"
 	fitSizeFlag    = "fit-size"
 	indexFlag      = "index"
+	initConfigFlag = "init-config"
+	noConfigFlag   = "no-config"
 	thumbFlag      = "thumb"
 
 	shellBash = "bash"
@@ -104,10 +108,14 @@ type rootOptions struct {
 	fitSize     string
 	thumbMaxPx  int
 	startIndex  int
+	configPath  string
+	noConfig    bool
+	initConfig  bool
 
 	completionShell string
 
-	settings viewerSettings // set once the flags are validated
+	settings viewerSettings // set once config and flags are resolved
+	cfg      config.Config  // loaded from config before starting the viewer
 }
 
 // Execute runs kiv with the process arguments and returns its exit code.
@@ -162,6 +170,7 @@ func (o *rootOptions) command() *cobra.Command {
 	})
 
 	o.addViewerFlags(rootCommand.Flags())
+	o.addConfigFlags(rootCommand.Flags())
 	o.addActionFlags(rootCommand.Flags())
 	rootCommand.MarkFlagsMutuallyExclusive(fitSizeFlag, thumbFlag)
 
@@ -209,6 +218,14 @@ func (o *rootOptions) addViewerFlags(flags *pflag.FlagSet) {
 	setMetavar(flags, indexFlag, "<n>")
 }
 
+func (o *rootOptions) addConfigFlags(flags *pflag.FlagSet) {
+	flags.StringVar(&o.configPath, configFlag, "", "Load extra config file")
+	flags.BoolVar(&o.noConfig, noConfigFlag, false, "Ignore config files on disk")
+	flags.BoolVar(&o.initConfig, initConfigFlag, false, "Write default config file")
+
+	setMetavar(flags, configFlag, "<path>")
+}
+
 func (o *rootOptions) addActionFlags(flags *pflag.FlagSet) {
 	flags.StringVar(
 		&o.fitSize,
@@ -248,7 +265,7 @@ func (o *rootOptions) validate(cmd *cobra.Command, args []string) error {
 		}
 	}
 
-	if o.showVersion || o.completionShell != "" {
+	if o.showVersion || o.completionShell != "" || o.initConfig {
 		return nil
 	}
 
@@ -320,6 +337,14 @@ func (o *rootOptions) run(cmd *cobra.Command, args []string) error {
 		return o.printCompletion(cmd)
 	}
 
+	if o.initConfig {
+		return o.writeDefaultConfig(cmd)
+	}
+
+	if err := o.loadConfig(cmd); err != nil {
+		return err
+	}
+
 	stdinData, err := readStdinImage(cmd.Context(), cmd.InOrStdin(), args)
 	if err != nil {
 		return err
@@ -334,6 +359,83 @@ func (o *rootOptions) run(cmd *cobra.Command, args []string) error {
 		return o.printThumbnail(cmd, args, stdinData)
 	default:
 		return o.runViewer(cmd, args, stdinData)
+	}
+}
+
+func (o *rootOptions) writeDefaultConfig(cmd *cobra.Command) error {
+	path, err := config.Init(config.LoadOptions{Path: o.configPath, NoConfig: o.noConfig})
+	if err != nil {
+		return err
+	}
+
+	if _, err := fmt.Fprintln(cmd.OutOrStdout(), path); err != nil {
+		return fmt.Errorf("print config path: %w", err)
+	}
+
+	return nil
+}
+
+func (o *rootOptions) loadConfig(cmd *cobra.Command) error {
+	cfg, err := config.Load(config.LoadOptions{
+		Path:     o.configPath,
+		NoConfig: o.noConfig,
+	})
+	if err != nil {
+		return err
+	}
+
+	o.cfg = cfg
+	o.applyConfig(cmd.Flags(), cfg)
+
+	settings, err := o.viewerSettings()
+	if err != nil {
+		return err
+	}
+
+	o.settings = settings
+
+	return nil
+}
+
+func (o *rootOptions) applyConfig(flags *pflag.FlagSet, cfg config.Config) {
+	if !flags.Changed("watch") {
+		o.watch = cfg.Viewer.Watch
+	}
+
+	if !flags.Changed("borderless") {
+		o.borderless = cfg.Viewer.Borderless
+	}
+
+	if !flags.Changed("native") {
+		o.native = cfg.Viewer.Native
+	}
+
+	if !flags.Changed("compare") {
+		o.compare = cfg.Viewer.Compare
+	}
+
+	if !flags.Changed("bg") {
+		o.background = cfg.Viewer.BG
+	}
+
+	if !flags.Changed("protocol") {
+		o.protocol = cfg.Viewer.Protocol
+	}
+
+	if !flags.Changed("recursive") {
+		o.recursive = cfg.Gallery.Recursive
+	}
+
+	if !flags.Changed("sort") {
+		o.sort = cfg.Gallery.Sort
+	}
+
+	if !flags.Changed("reverse") {
+		o.reverse = cfg.Gallery.Reverse
+	}
+
+	if !flags.Changed("no-gallery") {
+		o.noGallery = cfg.Gallery.NoGallery
 	}
 }
 

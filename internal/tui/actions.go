@@ -173,14 +173,24 @@ func (v *viewer) openExternally() tea.Cmd {
 }
 
 func (v *viewer) askTrash() tea.Cmd {
-	switch path := v.currentPath(); path {
+	path := v.currentPath()
+
+	switch path {
 	case "":
 		return nil
 	case StdinPath:
 		return v.setStatus("cannot trash stdin")
-	default:
-		v.trashTarget = path
 	}
+
+	if !v.confirmTrash {
+		ctx, trasher := v.ctx, v.trasher
+
+		return func() tea.Msg {
+			return trashResultMsg{path: path, err: trasher(ctx, path)}
+		}
+	}
+
+	v.trashTarget = path
 
 	return v.relayoutPrompt()
 }

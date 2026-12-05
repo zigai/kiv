@@ -45,6 +45,10 @@ var rootFlagGroups = []flagGroup{
 		names: []string{"recursive", "sort", "reverse", indexFlag, "no-gallery"},
 	},
 	{
+		title: "Config",
+		names: []string{configFlag, noConfigFlag, initConfigFlag},
+	},
+	{
 		title: "Actions",
 		names: []string{fitSizeFlag, thumbFlag, completionFlag, "version", "help"},
 	},

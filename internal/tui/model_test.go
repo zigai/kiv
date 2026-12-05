@@ -25,6 +25,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
 
+	"github.com/zigai/kiv/internal/config"
 	"github.com/zigai/kiv/internal/kitty"
 	"github.com/zigai/kiv/internal/media"
 	"github.com/zigai/kiv/internal/sys"
@@ -2068,6 +2069,313 @@ func TestMaxUploadBytesDownscalesUploadAndScalesCrop(t *testing.T) {
 
 		if int64(cfg.Width)*int64(cfg.Height)*4 > opts.MaxUploadBytes {
 			t.Fatalf("uploaded %dx%d exceeds budget %d", cfg.Width, cfg.Height, opts.MaxUploadBytes)
+		}
+	})
+}
+
+func TestCustomKeybindingsAndHelpOverlay(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		keys := config.DefaultKeys()
+		keys.RotateCW = []string{"u"}
+		keys.Help = []string{"F1"}
+		keys.Quit = []string{"Q"}
+		keys.Trash = nil
+
+		opts := bytesOptions(
+			map[string][]byte{
+				"solid.png": pngData(t, 400, 300, color.RGBA{R: 200, G: 100, B: 50, A: 255}),
+			},
+			"solid.png",
+		)
+		opts.Keys = &keys
+
+		s := newBubbleSession(t, opts)
+		s.resize(100, 30)
+
+		// Default rotate key no longer fires; rebound key does.
+		s.press("r")
+		requireMissing(t, s.footer(), "90°")
+		s.press("u")
+		requireContains(t, s.footer(), "90°")
+
+		// Unbound trash key does nothing.
+		s.press("d")
+		requireMissing(t, s.footer(), "Trash")
+
+		// Custom help key opens help showing the custom bindings.
+		s.press("F1")
+		requireContains(t, s.screen(), "u / R", "F1", "Q / esc")
+		s.press("esc")
+
+		// Default quit key no longer quits; rebound quit key does.
+		s.press("q")
+		if s.quit {
+			t.Fatal("default 'q' should not quit when rebound to 'Q'")
+		}
+
+		s.press("Q")
+		if !s.quit {
+			t.Fatal("rebound 'Q' should quit")
+		}
+	})
+}
+
+func TestNoAutoplayOpensAnimatedImagePaused(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		files := map[string][]byte{"anim.gif": gifData(t, 2, 0)}
+		opts := bytesOptions(files, "anim.gif")
+		opts.NoAutoplay = true
+		s := newBubbleSession(t, opts)
+		s.resize(80, 30)
+
+		requireContains(t, s.footer(), "⏸ 1/2")
+		s.advance(5 * gifDelay)
+		requireContains(t, s.footer(), "⏸ 1/2")
+
+		s.press("a")
+		requireContains(t, s.footer(), "▶ 1/2", "playing")
+		s.advance(gifDelay)
+		requireContains(t, s.footer(), "▶ 2/2")
+
+		s.press("a", ".")
+		requireContains(t, s.footer(), "⏸ 1/2")
+	})
+}
+
+func TestNoConfirmTrashDeletesImmediately(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		opts := galleryOptions(3)
+		opts.NoConfirmTrash = true
+
+		var trashed []string
+
+		opts.Trasher = func(_ context.Context, path string) error {
+			trashed = append(trashed, path)
+
+			return nil
+		}
+		s := newBubbleSession(t, opts)
+		s.resize(100, 30)
+
+		s.press("d")
+		requireMissing(t, s.footer(), "[y/N]")
+		requireContains(t, s.footer(), "trashed img01.png", "1/2")
+
+		if want := []string{opts.Paths[0]}; !slices.Equal(trashed, want) {
+			t.Fatalf("trashed = %v, want %v", trashed, want)
+		}
+	})
+
+	synctest.Test(t, func(t *testing.T) {
+		opts := tui.Options{
+			Paths:  []string{tui.StdinPath},
+			Loader: fakeLoader(map[string][2]int{tui.StdinPath: {10, 10}}),
+			Trasher: func(context.Context, string) error {
+				t.Error("stdin must not be trashed")
+
+				return nil
+			},
+			NoConfirmTrash: true,
+		}
+		s := newBubbleSession(t, opts)
+		s.resize(80, 30)
+
+		s.press("d")
+		requireContains(t, s.footer(), "cannot trash stdin")
+	})
+}
+
+func TestCustomZoomAndPanSteps(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		newTall := func(opts tui.Options) *session {
+			opts.Paths = []string{"tall.png"}
+			opts.Loader = fakeLoader(map[string][2]int{"tall.png": {1000, 4000}})
+			s := newBubbleSession(t, opts)
+			s.resize(102, 43) // 100x40 cells, 1000x800 pixels
+
+			return s
+		}
+
+		s := newTall(tui.Options{ZoomStep: 2, PanStep: 12, FinePanStep: 3})
+		s.press("w")
+		requireContains(t, s.footer(), "100%")
+
+		s.press("+")
+		requireContains(t, s.footer(), "200%")
+		s.press("-", "-")
+		requireContains(t, s.footer(), "50%")
+
+		s.step(tea.MouseWheelMsg{Button: tea.MouseWheelUp, X: 50, Y: 20})
+		requireContains(t, s.footer(), "100%")
+		s.step(tea.MouseWheelMsg{Button: tea.MouseWheelDown, X: 50, Y: 20})
+		requireContains(t, s.footer(), "50%")
+
+		s = newTall(tui.Options{ZoomStep: 2, PanStep: 12, FinePanStep: 3})
+		s.press("w")
+		requireContains(t, s.press("j"), "y=240,")
+		requireContains(t, s.press("J"), "y=300,")
+	})
+}
+
+func TestCustomThemeColorsAndTerminalBG(t *testing.T) {
+	const (
+		customBG     = "48;2;30;30;46m"
+		customAccent = "48;2;137;180;250"
+		customAccFG  = "38;2;17;17;27"
+		blackBG      = "48;2;0;0;0m"
+		lightCanvas  = "48;2;242;242;242m"
+	)
+
+	files := map[string][]byte{"clear.png": pngData(t, 32, 32, color.Transparent)}
+
+	synctest.Test(t, func(t *testing.T) {
+		theme := config.DefaultTheme()
+		theme.BG = "#1e1e2e"
+		theme.Accent = "#89b4fa"
+		theme.AccentFG = "#11111b"
+		opts := bytesOptions(files, "clear.png")
+		opts.Theme = &theme
+		s := newBubbleSession(t, opts)
+		s.resize(80, 30)
+
+		requireContains(t, s.model.View().Content, customBG)
+		requireMissing(t, s.model.View().Content, blackBG)
+
+		s.press("?")
+		requireContains(t, s.model.View().Content, customAccent, customAccFG)
+	})
+
+	synctest.Test(t, func(t *testing.T) {
+		s := newBubbleSession(t, bytesOptions(files, "clear.png"))
+		s.resize(80, 30)
+
+		requireContains(t, s.model.View().Content, blackBG)
+	})
+
+	synctest.Test(t, func(t *testing.T) {
+		theme := config.DefaultTheme()
+		theme.BG = "terminal"
+		opts := bytesOptions(files, "clear.png")
+		opts.Theme = &theme
+		s := newBubbleSession(t, opts)
+		s.resize(80, 30)
+
+		requireMissing(t, s.model.View().Content, blackBG)
+
+		s.press("t")
+		requireContains(t, s.footer(), "bg: light")
+		requireContains(t, s.model.View().Content, lightCanvas)
+		requireMissing(t, s.model.View().Content, blackBG)
+
+		s.press("?")
+		requireContains(t, s.screen(), "HELP")
+		requireMissing(t, s.model.View().Content, blackBG)
+	})
+}
+
+func TestExternalOpenerArgs(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("opener scripts need a POSIX shell")
+	}
+
+	binDir := t.TempDir()
+	outDir := t.TempDir()
+
+	script := func(name string) string {
+		out := filepath.Join(outDir, name)
+		body := fmt.Sprintf(
+			"#!/bin/sh\nprintf '%%s\\n' \"$@\" > %[1]s.tmp && mv %[1]s.tmp %[1]s\n",
+			out,
+		)
+
+		if err := os.WriteFile(filepath.Join(binDir, name), []byte(body), 0o700); err != nil {
+			t.Fatalf("write %s: %v", name, err)
+		}
+
+		return out
+	}
+
+	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	read := func(out string) []string {
+		t.Helper()
+
+		deadline := time.Now().Add(5 * time.Second)
+
+		for time.Now().Before(deadline) {
+			if data, err := os.ReadFile(out); err == nil {
+				return strings.Split(strings.TrimSuffix(string(data), "\n"), "\n")
+			}
+
+			time.Sleep(5 * time.Millisecond)
+		}
+
+		t.Fatalf("%s never ran", out)
+
+		return nil
+	}
+
+	tests := []struct {
+		name    string
+		command []string
+		want    []string
+	}{
+		{"appends path", []string{"gimp"}, []string{"/tmp/a.png"}},
+		{"keeps leading args", []string{"gimp", "--new"}, []string{"--new", "/tmp/a.png"}},
+		{
+			"replaces placeholder",
+			[]string{"gimp", "--file", "{}", "--flag"},
+			[]string{"--file", "/tmp/a.png", "--flag"},
+		},
+		{
+			"replaces every placeholder",
+			[]string{"gimp", "{}", "{}"},
+			[]string{"/tmp/a.png", "/tmp/a.png"},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			out := script("gimp")
+			if err := os.Remove(out); err != nil && !errors.Is(err, os.ErrNotExist) {
+				t.Fatal(err)
+			}
+
+			if err := tui.NewExternalOpener(tt.command)(t.Context(), "/tmp/a.png"); err != nil {
+				t.Fatalf("open: %v", err)
+			}
+
+			if got := read(out); !slices.Equal(got, tt.want) {
+				t.Fatalf("args = %q, want %q", got, tt.want)
+			}
+		})
+	}
+
+	t.Run("empty command uses platform opener", func(t *testing.T) {
+		name := "xdg-open"
+		if runtime.GOOS == "darwin" {
+			name = "open"
+		}
+
+		out := script(name)
+
+		if err := tui.NewExternalOpener(nil)(t.Context(), "/tmp/a.png"); err != nil {
+			t.Fatalf("open: %v", err)
+		}
+
+		if got := read(out); !slices.Equal(got, []string{"/tmp/a.png"}) {
+			t.Fatalf("args = %q", got)
+		}
+	})
+
+	t.Run("missing program fails", func(t *testing.T) {
+		if err := tui.NewExternalOpener(
+			[]string{"no-such-viewer"},
+		)(
+			t.Context(),
+			"/tmp/a.png",
+		); err == nil {
+			t.Fatal("expected an error")
 		}
 	})
 }

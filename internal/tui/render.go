@@ -84,7 +84,7 @@ func (v *viewer) renderCanvas() []string {
 		lines = v.renderHelpLines(cols, rows)
 	case v.overlay == overlayInfo:
 		if v.active != nil && v.loadErr == "" {
-			fill = fill.Background(canvasColor(v.bg))
+			fill = v.canvasFill()
 		}
 
 		lines = v.renderInfoOverlay(cols, rows, fill)
@@ -93,7 +93,7 @@ func (v *viewer) renderCanvas() []string {
 	case v.loadErr != "":
 		lines = v.renderErrorLines(cols, rows)
 	default:
-		fill = fill.Background(canvasColor(v.bg))
+		fill = v.canvasFill()
 		lines = v.renderImageLines(cols, rows, fill)
 	}
 
@@ -103,7 +103,7 @@ func (v *viewer) renderCanvas() []string {
 func (v *viewer) renderImageLines(cols int, rows int, fill lipgloss.Style) []string {
 	switch {
 	case v.loading && v.showLoading && rows > 0:
-		text := fill.Foreground(lipgloss.Color(colorDim)).Render("loading…")
+		text := fill.Foreground(lipgloss.Color(v.theme.Dim)).Render("loading…")
 		indent := centerOffset(cols, lipgloss.Width(text))
 		lines := make([]string, rows)
 		lines[rows/2] = fill.Render(strings.Repeat(" ", indent)) + text
@@ -170,7 +170,7 @@ func (v *viewer) renderPlaceholdersWithCard(
 	rect image.Rectangle,
 ) []string {
 	p := v.vp.Placement()
-	bg := canvasColor(v.bg)
+	bg := v.canvasColor()
 	lines := v.renderPlaceholders(cols, rows, fill)
 	imgLeft := max(p.DstCol, 0)
 	imgRight := min(p.DstCol+p.DstCols, cols)
@@ -233,7 +233,7 @@ func (v *viewer) renderPlaceholdersWithCard(
 
 func (v *viewer) renderPlaceholders(cols int, rows int, fill lipgloss.Style) []string {
 	placement := v.vp.Placement()
-	lines := kitty.Placeholders(v.activeID, placement, cols, rows, canvasColor(v.bg))
+	lines := kitty.Placeholders(v.activeID, placement, cols, rows, v.canvasColor())
 	indent := strings.Repeat(" ", max(placement.DstCol, 0))
 
 	for i, line := range lines {
@@ -265,7 +265,7 @@ func (v *viewer) renderHalfblock(cols int, rows int, fill lipgloss.Style) []stri
 		cache.pixels = v.active.RenderImage(frame.frame, frame.transform, frame.bg)
 	}
 
-	lines := halfblock.Render(cache.pixels, key.placement, cols, rows, canvasColor(v.bg))
+	lines := halfblock.Render(cache.pixels, key.placement, cols, rows, v.canvasColor())
 	indent := strings.Repeat(" ", max(key.placement.DstCol, 0))
 
 	for i, line := range lines {
