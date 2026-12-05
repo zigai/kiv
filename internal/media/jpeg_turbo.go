@@ -23,34 +23,35 @@ func decodeJPEG(data []byte) (picture, error) {
 		return picture{}, fmt.Errorf("decode pixels: %w", ErrUnsupported)
 	}
 
-	handle := C.tj3InitVersion(C.TJINIT_DECOMPRESS, C.TURBOJPEG_VERSION_NUMBER)
+	// Use the TurboJPEG 2.0+ API so cgo builds work across both libjpeg-turbo
+	// 2.x (Ubuntu/Debian LTS) and 3.x.
+	handle := C.tjInitDecompress()
 	if handle == nil {
 		return picture{}, turboJPEGError(nil, "initialize")
 	}
-	defer C.tj3Destroy(handle)
+	defer C.tjDestroy(handle)
 
-	// Warnings, such as a truncated scan, abort the decode so that the standard
-	// decoder decides whether a damaged file is accepted. Fast upsampling
-	// replicates chroma like image/jpeg, so pixels match builds without cgo.
-	if C.tj3Set(handle, C.TJPARAM_STOPONWARNING, 1) != 0 ||
-		C.tj3Set(handle, C.TJPARAM_FASTUPSAMPLE, 1) != 0 {
-		return picture{}, turboJPEGError(handle, "configure")
-	}
+	var (
+		width      C.int
+		height     C.int
+		subsamp    C.int
+		colorspace C.int
+	)
 
 	src := (*C.uchar)(unsafe.Pointer(&data[0]))
-	if C.tj3DecompressHeader(handle, src, C.size_t(len(data))) != 0 {
+	size := C.ulong(len(data))
+
+	if C.tjDecompressHeader3(handle, src, size, &width, &height, &subsamp, &colorspace) != 0 {
 		return turboJPEGFailure(handle, data, "decode header")
 	}
 
-	colorModel, ok := turboColorModel(C.tj3Get(handle, C.TJPARAM_COLORSPACE))
-	// TurboJPEG decodes CMYK only to CMYK pixels and has no 8-bit path for
-	// higher precisions, which the standard decoder also rejects.
-	if !ok || C.tj3Get(handle, C.TJPARAM_PRECISION) != 8 {
+	colorModel, ok := turboColorModel(colorspace)
+	// TurboJPEG decodes CMYK only to CMYK pixels, so defer to the standard decoder.
+	if !ok {
 		return decodeStdJPEG(data)
 	}
 
-	w := int(C.tj3Get(handle, C.TJPARAM_JPEGWIDTH))
-	h := int(C.tj3Get(handle, C.TJPARAM_JPEGHEIGHT))
+	w, h := int(width), int(height)
 	if err := checkDimensions(w, h); err != nil {
 		return picture{}, err
 	}
@@ -60,13 +61,20 @@ func decodeJPEG(data []byte) (picture, error) {
 	}
 
 	out := image.NewNRGBA(image.Rect(0, 0, w, h))
-	if C.tj3Decompress8(
+	// Warnings, such as a truncated scan, abort the decode so that the standard
+	// decoder decides whether a damaged file is accepted. Fast upsampling
+	// replicates chroma like image/jpeg, so pixels match builds without cgo.
+	flags := C.int(C.TJFLAG_STOPONWARNING | C.TJFLAG_FASTUPSAMPLE)
+	if C.tjDecompress2(
 		handle,
 		src,
-		C.size_t(len(data)),
+		size,
 		(*C.uchar)(unsafe.Pointer(&out.Pix[0])),
+		width,
 		C.int(out.Stride),
+		height,
 		C.TJPF_RGBA,
+		flags,
 	) != 0 {
 		return turboJPEGFailure(handle, data, "decode pixels")
 	}
@@ -88,7 +96,7 @@ func turboColorModel(colorspace C.int) (string, bool) {
 }
 
 func turboJPEGFailure(handle C.tjhandle, data []byte, op string) (picture, error) {
-	if C.tj3GetErrorCode(handle) == C.TJERR_WARNING {
+	if C.tjGetErrorCode(handle) == C.TJERR_WARNING {
 		return decodeStdJPEG(data)
 	}
 
@@ -96,5 +104,5 @@ func turboJPEGFailure(handle C.tjhandle, data []byte, op string) (picture, error
 }
 
 func turboJPEGError(handle C.tjhandle, op string) error {
-	return fmt.Errorf("%s: %w: %s", op, errTurboJPEG, C.GoString(C.tj3GetErrorStr(handle)))
+	return fmt.Errorf("%s: %w: %s", op, errTurboJPEG, C.GoString(C.tjGetErrorStr2(handle)))
 }
