@@ -91,29 +91,55 @@ func Placeholders(
 	}
 
 	indent := strings.Repeat(" ", firstCol)
-	style := placeholderStyle(id, bg)
-	colCount := endCol - firstCol
 
 	for row := firstRow; row < endRow; row++ {
-		imgRow := row - p.DstRow
-		rowMark := diacritics[imgRow]
-
-		var b strings.Builder
-		b.Grow(len(indent) + len(style) + colCount*12 + len("\x1b[0m"))
-		b.WriteString(indent)
-		b.WriteString(style)
-
-		for col := firstCol; col < endCol; col++ {
-			b.WriteRune(placeholderRune)
-			b.WriteRune(rowMark)
-			b.WriteRune(diacritics[col-p.DstCol])
-		}
-
-		b.WriteString("\x1b[0m")
-		lines[row] = b.String()
+		lines[row] = indent + PlaceholderSpan(id, p, row, firstCol, endCol, bg)
 	}
 
 	return lines
+}
+
+// PlaceholderSpan renders Kitty Unicode placeholder cells for columns
+// [fromCol, toCol) on canvas row, clamped to the placement bounds.
+func PlaceholderSpan(
+	id uint32,
+	p viewport.Placement,
+	row int,
+	fromCol int,
+	toCol int,
+	bg color.RGBA,
+) string {
+	if id == 0 || p.DstCols <= 0 || p.DstRows <= 0 {
+		return ""
+	}
+
+	imgRow := row - p.DstRow
+	if imgRow < 0 || imgRow >= min(p.DstRows, len(diacritics)) {
+		return ""
+	}
+
+	startCol := max(fromCol, max(p.DstCol, 0))
+	endCol := min(toCol, p.DstCol+min(p.DstCols, len(diacritics)))
+	if startCol >= endCol {
+		return ""
+	}
+
+	style := placeholderStyle(id, bg)
+	rowMark := diacritics[imgRow]
+
+	var b strings.Builder
+	b.Grow(len(style) + (endCol-startCol)*12 + len("\x1b[0m"))
+	b.WriteString(style)
+
+	for col := startCol; col < endCol; col++ {
+		b.WriteRune(placeholderRune)
+		b.WriteRune(rowMark)
+		b.WriteRune(diacritics[col-p.DstCol])
+	}
+
+	b.WriteString("\x1b[0m")
+
+	return b.String()
 }
 
 func placeholderStyle(id uint32, bg color.RGBA) string {

@@ -157,12 +157,16 @@ func Place(id uint32, placementID uint32, p viewport.Placement, framing Framing)
 	}
 
 	if framing == FramingTmuxPassthrough {
+		// Replace any earlier virtual placement of id so updated crops and
+		// dimensions take effect immediately on placeholder cells without a
+		// placement-ID diacritic.
+		clearOld := fmt.Sprintf("\x1b_Ga=d,d=i,i=%d,q=2\x1b\\", id)
 		apc := fmt.Sprintf(
 			"\x1b_Ga=p,U=1,i=%d,x=%d,y=%d,w=%d,h=%d,c=%d,r=%d,q=2\x1b\\",
 			id, p.SrcX, p.SrcY, p.SrcW, p.SrcH, p.DstCols, p.DstRows,
 		)
 
-		return wrap(apc, framing)
+		return wrap(clearOld+apc, framing)
 	}
 
 	apc := fmt.Sprintf(

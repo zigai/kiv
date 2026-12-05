@@ -3,6 +3,7 @@ package tui
 import (
 	"cmp"
 	"fmt"
+	"image"
 	"strconv"
 	"strings"
 	"time"
@@ -129,7 +130,7 @@ func (v *viewer) renderHelpColumn(sections []helpSection) []string {
 	return lines
 }
 
-func (v *viewer) renderInfoLines(cols int, rows int) []string {
+func (v *viewer) infoCard(cols int, rows int) ([]string, image.Rectangle) {
 	content := []string{v.styles.helpKey.Render("Image Info")}
 	content = append(content, v.renderInfoRows(v.imageInfo(), cols)...)
 
@@ -140,7 +141,7 @@ func (v *viewer) renderInfoLines(cols int, rows int) []string {
 		}
 	}
 
-	return v.renderCard(content, cols, rows)
+	return v.cardBox(content, cols, rows)
 }
 
 func (v *viewer) renderInfoRows(infoRows []infoRow, cols int) []string {
@@ -220,6 +221,16 @@ func (v *viewer) viewLabel(tr media.Transform) string {
 }
 
 func (v *viewer) renderCard(content []string, cols int, rows int) []string {
+	card, _ := v.cardBox(content, cols, rows)
+
+	return v.centerBlock(card, cols, rows)
+}
+
+func (v *viewer) cardBox(content []string, cols int, rows int) ([]string, image.Rectangle) {
+	if cols < cardChrome || rows < cardBorderRows {
+		return nil, image.Rectangle{}
+	}
+
 	visible := content[:min(len(content), max(rows-cardBorderRows, 0))]
 	inner := 0
 
@@ -229,7 +240,8 @@ func (v *viewer) renderCard(content []string, cols int, rows int) []string {
 
 	inner = min(inner, max(cols-cardChrome, 0))
 	horizontal := strings.Repeat("─", inner+cardPadding)
-	card := []string{v.styles.border.Render("┌" + horizontal + "┐")}
+	card := make([]string, 0, len(visible)+cardBorderRows)
+	card = append(card, v.styles.border.Render("┌"+horizontal+"┐"))
 
 	for _, line := range visible {
 		card = append(card, v.styles.border.Render("│ ")+
@@ -238,7 +250,11 @@ func (v *viewer) renderCard(content []string, cols int, rows int) []string {
 
 	card = append(card, v.styles.border.Render("└"+horizontal+"┘"))
 
-	return v.centerBlock(card, cols, rows)
+	width := inner + cardChrome
+	col := centerOffset(cols, width)
+	row := centerOffset(rows, len(card))
+
+	return card, image.Rect(col, row, col+width, row+len(card))
 }
 
 func (v *viewer) centerBlock(block []string, cols int, rows int) []string {

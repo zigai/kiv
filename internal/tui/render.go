@@ -83,7 +83,11 @@ func (v *viewer) renderCanvas() []string {
 	case v.overlay == overlayHelp:
 		lines = v.renderHelpLines(cols, rows)
 	case v.overlay == overlayInfo:
-		lines = v.renderInfoLines(cols, rows)
+		if v.active != nil && v.loadErr == "" {
+			fill = fill.Background(canvasColor(v.bg))
+		}
+
+		lines = v.renderInfoOverlay(cols, rows, fill)
 	case v.overlay == overlayPicker:
 		lines = v.renderPickerLines(cols, rows)
 	case v.loadErr != "":
@@ -93,18 +97,7 @@ func (v *viewer) renderCanvas() []string {
 		lines = v.renderImageLines(cols, rows, fill)
 	}
 
-	blank := fitLine("", cols, fill)
-	out := make([]string, rows)
-
-	for i := range out {
-		if i >= len(lines) || lines[i] == "" {
-			out[i] = blank
-		} else {
-			out[i] = fitLine(lines[i], cols, fill)
-		}
-	}
-
-	return out
+	return v.fillCanvasLines(lines, cols, rows, fill)
 }
 
 func (v *viewer) renderImageLines(cols int, rows int, fill lipgloss.Style) []string {
@@ -123,6 +116,119 @@ func (v *viewer) renderImageLines(cols int, rows int, fill lipgloss.Style) []str
 	default:
 		return nil
 	}
+}
+
+func (v *viewer) renderInfoOverlay(cols int, rows int, fill lipgloss.Style) []string {
+	card, rect := v.infoCard(cols, rows)
+	if len(card) == 0 {
+		return nil
+	}
+
+	switch {
+	case v.active != nil && v.loadErr == "" && v.protocol == kitty.ProtocolHalfblock:
+		base := v.fillCanvasLines(v.renderHalfblock(cols, rows, fill), cols, rows, fill)
+		comp := lipgloss.NewCompositor(
+			lipgloss.NewLayer(strings.Join(base, "\n")).Z(0),
+			lipgloss.NewLayer(strings.Join(card, "\n")).X(rect.Min.X).Y(rect.Min.Y).Z(1),
+		)
+
+		return strings.Split(comp.Render(), "\n")
+	case v.framing == kitty.FramingTmuxPassthrough && v.hasActiveView():
+		return v.renderPlaceholdersWithCard(cols, rows, fill, card, rect)
+	default:
+		lines := make([]string, rows)
+		prefix := fill.Render(strings.Repeat(" ", rect.Min.X))
+
+		for i, line := range card {
+			lines[rect.Min.Y+i] = prefix + line
+		}
+
+		return lines
+	}
+}
+
+func (v *viewer) fillCanvasLines(lines []string, cols int, rows int, fill lipgloss.Style) []string {
+	blank := fitLine("", cols, fill)
+	out := make([]string, rows)
+
+	for i := range out {
+		if i >= len(lines) || lines[i] == "" {
+			out[i] = blank
+		} else {
+			out[i] = fitLine(lines[i], cols, fill)
+		}
+	}
+
+	return out
+}
+
+func (v *viewer) renderPlaceholdersWithCard(
+	cols int,
+	rows int,
+	fill lipgloss.Style,
+	card []string,
+	rect image.Rectangle,
+) []string {
+	p := v.vp.Placement()
+	bg := canvasColor(v.bg)
+	lines := v.renderPlaceholders(cols, rows, fill)
+	imgLeft := max(p.DstCol, 0)
+	imgRight := min(p.DstCol+p.DstCols, cols)
+
+	for i, cardLine := range card {
+		row := rect.Min.Y + i
+		if row < 0 || row >= rows {
+			continue
+		}
+
+		rowLeft, rowRight := imgLeft, imgRight
+		if row < p.DstRow || row >= p.DstRow+p.DstRows {
+			rowLeft, rowRight = 0, 0
+		}
+
+		leftStart := min(rowLeft, rect.Min.X)
+		leftEnd := min(max(rowRight, leftStart), rect.Min.X)
+		rightStart := min(max(rowLeft, rect.Max.X), cols)
+		rightEnd := min(max(rowRight, rightStart), cols)
+
+		var b strings.Builder
+		if leftStart > 0 {
+			b.WriteString(fill.Render(strings.Repeat(" ", leftStart)))
+		}
+
+		if leftEnd > leftStart {
+			if span := kitty.PlaceholderSpan(
+				v.activeID,
+				p,
+				row,
+				leftStart,
+				leftEnd,
+				bg,
+			); span != "" {
+				b.WriteString(span)
+			} else {
+				b.WriteString(fill.Render(strings.Repeat(" ", leftEnd-leftStart)))
+			}
+		}
+
+		if gap := rect.Min.X - leftEnd; gap > 0 {
+			b.WriteString(fill.Render(strings.Repeat(" ", gap)))
+		}
+
+		b.WriteString(cardLine)
+
+		if gap := rightStart - rect.Max.X; gap > 0 {
+			b.WriteString(fill.Render(strings.Repeat(" ", gap)))
+		}
+
+		if rightEnd > rightStart {
+			b.WriteString(kitty.PlaceholderSpan(v.activeID, p, row, rightStart, rightEnd, bg))
+		}
+
+		lines[row] = b.String()
+	}
+
+	return lines
 }
 
 func (v *viewer) renderPlaceholders(cols int, rows int, fill lipgloss.Style) []string {

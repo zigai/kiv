@@ -179,15 +179,19 @@ func (v *viewer) toggleOverlay(target overlay) tea.Cmd {
 }
 
 func (v *viewer) openOverlay(target overlay) tea.Cmd {
-	covered := v.overlay != overlayNone
+	wasHidden := v.overlay.hidesImage()
 	v.overlay = target
 	v.dragging = false
 
-	if covered {
-		return nil
+	if target.hidesImage() {
+		if wasHidden {
+			return nil
+		}
+
+		return tea.Batch(v.hidePlacement(), v.scheduleFrame())
 	}
 
-	return tea.Batch(v.hidePlacement(), v.scheduleFrame())
+	return tea.Batch(v.schedulePaint(), v.scheduleFrame())
 }
 
 func (v *viewer) closeOverlay() tea.Cmd {

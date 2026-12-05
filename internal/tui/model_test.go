@@ -23,6 +23,7 @@ import (
 	"time"
 
 	tea "charm.land/bubbletea/v2"
+	"charm.land/lipgloss/v2"
 
 	"github.com/zigai/kiv/internal/kitty"
 	"github.com/zigai/kiv/internal/media"
@@ -1612,7 +1613,9 @@ func TestInfoOverlayShowsMetadata(t *testing.T) {
 		s.resize(80, 30)
 		s.press("r")
 
-		requireContains(t, s.press("i"), "a=d,d=i,i=2,p=1")
+		// Opening Image Info keeps the image placed around the card instead of hiding it.
+		raw := s.press("i")
+		requireContains(t, raw, "a=p,i=2,p=1,", "a=p,i=2,p=2,")
 		requireContains(t, s.screen(),
 			"photo.jpg", "JPEG · 400×300 (4:3 · 1.33)", "300×400", "2.4 MiB (2,516,582 B)",
 			"2024-05-06 07:08:09", img.ColorModel+" · alpha: no", "90°", "bg: dark", "kitty",
@@ -1620,13 +1623,17 @@ func TestInfoOverlayShowsMetadata(t *testing.T) {
 		)
 		requireMissing(t, s.screen(), "frames")
 
-		// Help replaces the info card without placing the image in between.
-		requireMissing(t, s.press("?"), "a=p")
+		// Help replaces the info card and removes every strip placement.
+		helpRaw := s.press("?")
+		requireContains(t, helpRaw, "a=d,d=i,i=2,p=1", "a=d,d=i,i=2,p=2")
+		requireMissing(t, helpRaw, "a=p")
 		requireMissing(t, s.screen(), "Acme Z1")
-		requireContains(t, s.press("?"), "a=p,i=2")
+		requireContains(t, s.press("?"), "a=p,i=2,p=1")
 
+		// Closing Image Info restores the single full placement and removes extra strips.
 		s.press("i")
-		requireContains(t, s.press("i"), "a=p,i=2")
+		closeRaw := s.press("i")
+		requireContains(t, closeRaw, "a=p,i=2,p=1", "a=d,d=i,i=2,p=2")
 	})
 }
 
@@ -1987,12 +1994,43 @@ func TestTmuxPassthroughRendersPlaceholders(t *testing.T) {
 		requireContains(t, raw, "\x1bPtmux;", "a=p,U=1,i=16,")
 		requireContains(t, s.model.View().Content, "\x1b[38;5;16m\U0010EEEE\u0305\u0305")
 
-		// Opening an overlay replaces the placeholder grid with overlay text.
+		// Opening Image Info keeps placeholders around the card while keeping every row aligned.
+		s.press("i")
+		requireContains(t, s.model.View().Content, "\U0010EEEE", "Image Info")
+		for _, line := range strings.Split(s.screen(), "\n") {
+			if width := lipgloss.Width(line); width != 80 {
+				t.Fatalf("info line width = %d, want 80: %q", width, line)
+			}
+		}
+
+		// Opening Help replaces the placeholder grid with overlay text.
 		s.press("?")
 		requireMissing(t, s.model.View().Content, "\U0010EEEE")
 
-		// Closing the overlay restores the placeholder grid.
+		// Closing Help restores the placeholder grid.
 		s.press("esc")
 		requireContains(t, s.model.View().Content, "\U0010EEEE\u0305\u0305")
+	})
+}
+
+func TestHalfblockInfoOverlayKeepsImageVisible(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		opts := bytesOptions(
+			map[string][]byte{
+				"solid.png": pngData(t, 400, 300, color.RGBA{R: 200, G: 100, B: 50, A: 255}),
+			},
+			"solid.png",
+		)
+		opts.Protocol = kitty.ProtocolHalfblock
+		s := newBubbleSession(t, opts)
+		s.resize(80, 30)
+
+		s.press("i")
+		requireContains(t, s.screen(), "Image Info", "▀")
+		for _, line := range strings.Split(s.screen(), "\n") {
+			if width := len([]rune(line)); width != 80 {
+				t.Fatalf("halfblock info line width = %d, want 80: %q", width, line)
+			}
+		}
 	})
 }

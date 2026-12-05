@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"image"
 	"strings"
 	"time"
 
@@ -101,7 +102,7 @@ func (v *viewer) handleAltScreenEntered() tea.Cmd {
 }
 
 func (v *viewer) canPlace() bool {
-	return v.active != nil && v.overlay == overlayNone && !v.paintPending
+	return v.active != nil && !v.overlay.hidesImage() && !v.paintPending
 }
 
 func (v *viewer) hasActiveView() bool {
@@ -118,7 +119,92 @@ func (v *viewer) placeSequence() string {
 		return ""
 	}
 
-	return kitty.Place(v.activeID, placementID, v.offsetPlacement(), v.framing)
+	p := v.offsetPlacement()
+	if v.framing == kitty.FramingTmuxPassthrough {
+		seq := kitty.Place(v.activeID, placementID, p, v.framing)
+		if seq != "" {
+			v.placedCount = 1
+		}
+
+		return seq
+	}
+
+	strips := []viewport.Placement{p}
+	if v.overlay == overlayInfo {
+		_, cardRect := v.infoCard(v.canvasCols(), v.canvasRows())
+		inset := v.canvasInset()
+		strips = splitPlacement(p, cardRect.Add(image.Pt(inset, inset)))
+	}
+
+	var seq strings.Builder
+
+	placed := 0
+	for _, strip := range strips {
+		part := kitty.Place(v.activeID, placementID+uint32(placed), strip, v.framing)
+		if part == "" {
+			continue
+		}
+
+		seq.WriteString(part)
+		placed++
+	}
+
+	for pid := placementID + uint32(placed); pid < placementID+uint32(v.placedCount); pid++ {
+		seq.WriteString(kitty.DeletePlacement(v.activeID, pid, v.framing))
+	}
+
+	v.placedCount = placed
+
+	return seq.String()
+}
+
+func splitPlacement(p viewport.Placement, hole image.Rectangle) []viewport.Placement {
+	dst := image.Rect(p.DstCol, p.DstRow, p.DstCol+p.DstCols, p.DstRow+p.DstRows)
+	cut := dst.Intersect(hole)
+	if cut.Empty() {
+		return []viewport.Placement{p}
+	}
+
+	regions := [4]image.Rectangle{
+		image.Rect(dst.Min.X, dst.Min.Y, dst.Max.X, cut.Min.Y),
+		image.Rect(dst.Min.X, cut.Max.Y, dst.Max.X, dst.Max.Y),
+		image.Rect(dst.Min.X, cut.Min.Y, cut.Min.X, cut.Max.Y),
+		image.Rect(cut.Max.X, cut.Min.Y, dst.Max.X, cut.Max.Y),
+	}
+
+	strips := make([]viewport.Placement, 0, len(regions))
+	for _, region := range regions {
+		if strip, ok := cropPlacement(p, region); ok {
+			strips = append(strips, strip)
+		}
+	}
+
+	return strips
+}
+
+func cropPlacement(p viewport.Placement, dst image.Rectangle) (viewport.Placement, bool) {
+	if dst.Empty() || p.DstCols <= 0 || p.DstRows <= 0 {
+		return viewport.Placement{}, false
+	}
+
+	x0 := p.SrcX + (dst.Min.X-p.DstCol)*p.SrcW/p.DstCols
+	x1 := p.SrcX + (dst.Max.X-p.DstCol)*p.SrcW/p.DstCols
+	y0 := p.SrcY + (dst.Min.Y-p.DstRow)*p.SrcH/p.DstRows
+	y1 := p.SrcY + (dst.Max.Y-p.DstRow)*p.SrcH/p.DstRows
+	if x1 <= x0 || y1 <= y0 {
+		return viewport.Placement{}, false
+	}
+
+	return viewport.Placement{
+		SrcX:    x0,
+		SrcY:    y0,
+		SrcW:    x1 - x0,
+		SrcH:    y1 - y0,
+		DstCol:  dst.Min.X,
+		DstRow:  dst.Min.Y,
+		DstCols: dst.Dx(),
+		DstRows: dst.Dy(),
+	}, true
 }
 
 func (v *viewer) offsetPlacement() viewport.Placement {
@@ -129,14 +215,36 @@ func (v *viewer) offsetPlacement() viewport.Placement {
 	return p
 }
 
+func (v *viewer) deletePlacements(id uint32, count int) string {
+	if id == 0 || count <= 0 {
+		return ""
+	}
+
+	if v.framing == kitty.FramingTmuxPassthrough || count == 1 {
+		return kitty.DeletePlacement(id, placementID, v.framing)
+	}
+
+	var seq strings.Builder
+
+	for pid := placementID; pid < placementID+uint32(count); pid++ {
+		seq.WriteString(kitty.DeletePlacement(id, pid, v.framing))
+	}
+
+	return seq.String()
+}
+
 func (v *viewer) hidePlacement() tea.Cmd {
-	return v.emit(kitty.DeletePlacement(v.activeID, placementID, v.framing))
+	seq := v.deletePlacements(v.activeID, v.placedCount)
+	v.placedCount = 0
+
+	return v.emit(seq)
 }
 
 // clearCanvas removes the previous image when the current one has none to show.
 func (v *viewer) clearCanvas() tea.Cmd {
-	seq := kitty.DeletePlacement(v.activeID, placementID, v.framing)
+	seq := v.deletePlacements(v.activeID, v.placedCount)
 	v.activeID = 0
+	v.placedCount = 0
 
 	return v.emit(seq + v.evictUploads())
 }
@@ -165,8 +273,13 @@ func (v *viewer) showFrame() tea.Cmd {
 	v.useClock++
 	upload.lastUse = v.useClock
 	previous := v.activeID
+	prevPlaced := v.placedCount
 	v.activeID = upload.id
 	v.activeKey = key
+
+	if previous != v.activeID {
+		v.placedCount = 0
+	}
 
 	var seq strings.Builder
 
@@ -176,7 +289,7 @@ func (v *viewer) showFrame() tea.Cmd {
 	seq.WriteString(v.placeSequence())
 
 	if previous != v.activeID {
-		seq.WriteString(kitty.DeletePlacement(previous, placementID, v.framing))
+		seq.WriteString(v.deletePlacements(previous, prevPlaced))
 	}
 
 	// The next animation frame may have been rendered before anything could be sent.
@@ -280,6 +393,7 @@ func (v *viewer) deleteUpload(key uploadKey) string {
 
 	if upload.id == v.activeID {
 		v.activeID = 0
+		v.placedCount = 0
 	}
 
 	return kitty.DeleteImage(upload.id, v.framing)

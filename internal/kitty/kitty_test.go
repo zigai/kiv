@@ -383,7 +383,7 @@ func TestPlaceFormatsCropAndPassthrough(t *testing.T) {
 	}
 
 	wrapped := kitty.Place(3, 1, p, kitty.FramingTmuxPassthrough)
-	wantVirtual := "\x1bPtmux;\x1b\x1b_Ga=p,U=1,i=3,x=100,y=50,w=800,h=400,c=40,r=20,q=2\x1b\x1b\\\x1b\\"
+	wantVirtual := "\x1bPtmux;\x1b\x1b_Ga=d,d=i,i=3,q=2\x1b\x1b\\\x1b\x1b_Ga=p,U=1,i=3,x=100,y=50,w=800,h=400,c=40,r=20,q=2\x1b\x1b\\\x1b\\"
 	if wrapped != wantVirtual {
 		t.Fatalf("passthrough placement = %q, want %q", wrapped, wantVirtual)
 	}

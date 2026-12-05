@@ -110,6 +110,10 @@ type Model struct {
 
 type overlay int
 
+func (o overlay) hidesImage() bool {
+	return o == overlayHelp || o == overlayPicker
+}
+
 type (
 	statusClearMsg     struct{ seq int }
 	openResultMsg      struct{ err error }
@@ -177,6 +181,7 @@ type viewer struct {
 	nextKittyID  uint32
 	activeID     uint32
 	activeKey    uploadKey // view that activeID shows
+	placedCount  int
 	paintSeq     int
 	paintPending bool
 	painted      bool // the alternate screen is up
