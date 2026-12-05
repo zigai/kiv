@@ -348,6 +348,22 @@ func (s source) thumbnail(ctx context.Context, maxDim int) (int, int, []byte, er
 		return 0, 0, nil, fmt.Errorf("%w %d", ErrInvalidSize, maxDim)
 	}
 
+	if s.format == formatPNG {
+		scaled, ok, err := thumbnailPNG(ctx, s.data, maxDim)
+		if err != nil {
+			return 0, 0, nil, err
+		}
+
+		if ok {
+			pngBytes, err := encodePNG(scaled.result(), png.DefaultCompression)
+			if err != nil {
+				return 0, 0, nil, err
+			}
+
+			return scaled.width, scaled.height, pngBytes, nil
+		}
+	}
+
 	pic, err := s.decode(ctx, 1)
 	if err != nil {
 		return 0, 0, nil, fmt.Errorf("decode image: %w", err)
