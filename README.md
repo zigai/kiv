@@ -20,7 +20,7 @@
 go install github.com/zigai/kiv@latest
 ```
 
-Requires Go 1.27 or newer. On Linux, install `libturbojpeg` or build with `CGO_ENABLED=0`.
+Requires Go 1.27 or newer.
 
 ## Usage
 

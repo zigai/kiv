@@ -5,10 +5,11 @@ go 1.27.0
 require (
 	charm.land/bubbletea/v2 v2.0.9
 	charm.land/lipgloss/v2 v2.0.6
+	github.com/ebitengine/purego v0.11.3
 	github.com/fsnotify/fsnotify v1.10.1
 	github.com/spf13/cobra v1.10.2
 	github.com/spf13/pflag v1.0.10
-	github.com/zigai/strata v0.7.0
+	github.com/zigai/strata v0.8.0
 	golang.org/x/image v0.48.0
 	golang.org/x/sys v0.50.0
 )
