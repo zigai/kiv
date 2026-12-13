@@ -21,7 +21,7 @@ const (
 
 	ThemeTerminal = "terminal"
 
-	defaultZoomStep    = 1.25
+	defaultZoomStep    = 1.1
 	defaultPanStep     = 6.0
 	defaultFinePanStep = 1.0
 	maxANSIColor       = 255

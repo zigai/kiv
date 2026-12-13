@@ -11,7 +11,7 @@ import (
 )
 
 const (
-	defaultZoomStep    = 1.25
+	defaultZoomStep    = 1.1
 	defaultPanStep     = 6.0
 	defaultFinePanStep = 1.0
 )

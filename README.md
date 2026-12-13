@@ -128,7 +128,7 @@ Settings sit in the `[viewer]`, `[gallery]`, `[actions]`, `[theme]`, and `[keys]
 [viewer]
 bg = "dark"
 borderless = false
-zoom_step = 1.25
+zoom_step = 1.1
 
 [gallery]
 sort = "name"
