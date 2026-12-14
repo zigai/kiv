@@ -2429,6 +2429,150 @@ func TestExternalOpenerArgs(t *testing.T) {
 			t.Fatal("expected an error")
 		}
 	})
+
+	t.Run("detaches into its own session", func(t *testing.T) {
+		out := filepath.Join(outDir, "sid")
+		body := fmt.Sprintf(
+			"#!/bin/sh\n"+
+				"printf '%%s %%s\\n' \"$$\" \"$(ps -o sid= -p $$ | tr -d ' ')\" > %[1]s.tmp && "+
+				"mv %[1]s.tmp %[1]s\n",
+			out,
+		)
+
+		if err := os.WriteFile(filepath.Join(binDir, "sidcheck"), []byte(body), 0o700); err != nil {
+			t.Fatalf("write sidcheck: %v", err)
+		}
+
+		if err := tui.NewExternalOpener(
+			[]string{"sidcheck"},
+		)(
+			t.Context(),
+			"/tmp/a.png",
+		); err != nil {
+			t.Fatalf("open: %v", err)
+		}
+
+		lines := read(out)
+
+		fields := strings.Fields(strings.Join(lines, " "))
+		if len(fields) != 2 || fields[0] == "" || fields[0] != fields[1] {
+			t.Fatalf("expected child to lead its own session (pid == sid), got %q", lines)
+		}
+	})
+}
+
+func TestOpenExternalAndQuit(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var (
+			opened  []string
+			openErr error
+		)
+
+		opts := galleryOptions(2)
+		opts.Opener = func(_ context.Context, path string) error {
+			opened = append(opened, path)
+
+			return openErr
+		}
+
+		s := newBubbleSession(t, opts)
+		defer s.close()
+
+		s.resize(100, 30)
+
+		// Lowercase o opens externally and keeps kiv running.
+		s.press("o")
+
+		if s.quit {
+			t.Fatal("expected 'o' to keep kiv open")
+		}
+
+		requireContains(t, s.footer(), "opened")
+
+		// Failed O keeps kiv open and reports the error in the footer.
+		openErr = errLoad
+
+		s.press("O")
+
+		if s.quit {
+			t.Fatal("expected failed 'O' to keep kiv open")
+		}
+
+		requireContains(t, s.footer(), "open failed: broken file")
+
+		// Successful O launches the current image and quits kiv.
+		openErr = nil
+
+		s.press("]", "O")
+
+		if !s.quit {
+			t.Fatal("expected 'O' to quit kiv once launch succeeds")
+		}
+
+		want := []string{opts.Paths[0], opts.Paths[0], opts.Paths[1]}
+		if !slices.Equal(opened, want) {
+			t.Fatalf("opened = %v, want %v", opened, want)
+		}
+	})
+
+	synctest.Test(t, func(t *testing.T) {
+		called := false
+		opts := bytesOptions(
+			map[string][]byte{tui.StdinPath: pngData(t, 16, 16, color.White)},
+			tui.StdinPath,
+		)
+		opts.Opener = func(_ context.Context, _ string) error {
+			called = true
+
+			return nil
+		}
+
+		s := newBubbleSession(t, opts)
+		defer s.close()
+
+		s.resize(100, 30)
+		s.press("O")
+
+		if s.quit || called {
+			t.Fatalf(
+				"expected stdin bailout to stay open without calling opener (quit=%v called=%v)",
+				s.quit,
+				called,
+			)
+		}
+
+		requireContains(t, s.footer(), "cannot open stdin")
+	})
+
+	synctest.Test(t, func(t *testing.T) {
+		var opened string
+
+		opts := tui.Options{
+			Paths: []string{"/broken.avif"},
+			Loader: func(_ context.Context, _ string) (*media.Image, error) {
+				return nil, errLoad
+			},
+			Opener: func(_ context.Context, path string) error {
+				opened = path
+
+				return nil
+			},
+		}
+
+		s := newBubbleSession(t, opts)
+		defer s.close()
+
+		s.resize(100, 30)
+		s.press("O")
+
+		if !s.quit || opened != "/broken.avif" {
+			t.Fatalf(
+				"expected bailout on load error to open /broken.avif and quit (quit=%v opened=%q)",
+				s.quit,
+				opened,
+			)
+		}
+	})
 }
 
 func TestPopupResizeAdaptsOnNavigateRotateAndBorderless(t *testing.T) {

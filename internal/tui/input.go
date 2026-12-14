@@ -66,7 +66,8 @@ func (v *viewer) buildViewerKeys() map[string]func(*viewer) tea.Cmd {
 	bind(keys.Trash, (*viewer).askTrash)
 	bind(keys.CopyPath, (*viewer).copyPath)
 	bind(keys.CopyImage, (*viewer).copyImage)
-	bind(keys.OpenExternal, (*viewer).openExternally)
+	bind(keys.OpenExternal, func(v *viewer) tea.Cmd { return v.openExternally(false) })
+	bind(keys.OpenExternalQuit, func(v *viewer) tea.Cmd { return v.openExternally(true) })
 
 	return bindings
 }

@@ -96,7 +96,10 @@ func (v *viewer) helpColumns() [][]helpSection {
 				{key: joinKeys(k.Mark), desc: "Mark / unmark image"},
 				{key: joinKeys(k.Trash), desc: "Move to trash"},
 				{key: pairKeys(k.CopyPath, k.CopyImage, " / "), desc: "Copy path / image"},
-				{key: joinKeys(k.OpenExternal), desc: "Open externally"},
+				{
+					key:  pairKeys(k.OpenExternal, k.OpenExternalQuit, " / "),
+					desc: "Open / open & quit",
+				},
 				{key: joinKeys(k.Reload), desc: "Reload image"},
 				{key: joinKeys(k.Watch), desc: "Toggle live watch"},
 				{key: joinKeys(k.Help), desc: "Toggle help"},

@@ -121,13 +121,12 @@ type Model struct {
 
 type overlay int
 
-func (o overlay) hidesImage() bool {
-	return o == overlayHelp || o == overlayPicker
-}
-
 type (
-	statusClearMsg     struct{ seq int }
-	openResultMsg      struct{ err error }
+	statusClearMsg struct{ seq int }
+	openResultMsg  struct {
+		err  error
+		quit bool
+	}
 	copyImageResultMsg struct{ err error }
 	trashResultMsg     struct {
 		path string
@@ -241,6 +240,10 @@ type viewer struct {
 	dragLastY   int
 	statusText  string
 	statusSeq   int
+}
+
+func (o overlay) hidesImage() bool {
+	return o == overlayHelp || o == overlayPicker
 }
 
 // NewModel starts a viewer session whose background work is canceled when ctx
@@ -485,6 +488,10 @@ func (v *viewer) handleStatus(msg tea.Msg) tea.Cmd {
 			v.statusText = ""
 		}
 	case openResultMsg:
+		if msg.err == nil && msg.quit {
+			return v.quit()
+		}
+
 		return v.setResultStatus(msg.err, "opened", "open failed: ")
 	case copyImageResultMsg:
 		return v.setResultStatus(msg.err, "copied image", "copy failed: ")

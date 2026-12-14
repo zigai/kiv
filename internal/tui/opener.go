@@ -54,6 +54,7 @@ func launchDetached(ctx context.Context, bin string, args []string) error {
 	cmd.Stdin = nil
 	cmd.Stdout = nil
 	cmd.Stderr = nil
+	detachProcess(cmd)
 
 	if err := cmd.Start(); err != nil {
 		return fmt.Errorf("launch %s: %w", bin, err)

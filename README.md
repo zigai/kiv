@@ -53,20 +53,20 @@ kiv -w render.png
 
 Press `?` inside the viewer for the full keybinding overlay.
 
-| Key                         | Action                                            |
-| --------------------------- | ------------------------------------------------- |
-| Mouse wheel, `+` / `-`      | Zoom (wheel zooms at cursor)                      |
-| Drag, arrow keys, `h j k l` | Pan (hold `Shift` or `H J K L` to fine pan)       |
-| `0` / `f`, `w` / `e`, `1`   | Fit window; fit width or height; 1:1 native       |
-| `[` / `]` or `p` / `n`      | Previous or next image                            |
-| `/`                         | Fuzzy jump picker                                 |
-| `r` / `R`, `x` / `X`        | Rotate right or left; flip horizontal or vertical |
-| `t`, `Tab`                  | Cycle background; toggle borderless               |
-| `a`, `,` / `.`              | Play or pause animation; step frame               |
-| `m`, `Space` / `b`          | Set compare anchor; toggle comparison             |
-| `s` / `*`                   | Mark or unmark image for `-o`                     |
-| `i`, `y` / `Y`, `o`, `d`    | Info and EXIF; copy path or image; open; trash    |
-| `W`, `Ctrl+r`, `q` / `Esc`  | Watch file; reload; quit or close overlay         |
+| Key                            | Action                                                       |
+| ------------------------------ | ------------------------------------------------------------ |
+| Mouse wheel, `+` / `-`         | Zoom (wheel zooms at cursor)                                 |
+| Drag, arrow keys, `h j k l`    | Pan (hold `Shift` or `H J K L` to fine pan)                  |
+| `0` / `f`, `w` / `e`, `1`      | Fit window; fit width or height; 1:1 native                  |
+| `[` / `]` or `p` / `n`         | Previous or next image                                       |
+| `/`                            | Fuzzy jump picker                                            |
+| `r` / `R`, `x` / `X`           | Rotate right or left; flip horizontal or vertical            |
+| `t`, `Tab`                     | Cycle background; toggle borderless                          |
+| `a`, `,` / `.`                 | Play or pause animation; step frame                          |
+| `m`, `Space` / `b`             | Set compare anchor; toggle comparison                        |
+| `s` / `*`                      | Mark or unmark image for `-o`                                |
+| `i`, `y` / `Y`, `o` / `O`, `d` | Info and EXIF; copy path or image; open / open & quit; trash |
+| `W`, `Ctrl+r`, `q` / `Esc`     | Watch file; reload; quit or close overlay                    |
 
 ### Formats
 

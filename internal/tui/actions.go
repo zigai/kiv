@@ -163,7 +163,7 @@ func (v *viewer) copyImage() tea.Cmd {
 	}
 }
 
-func (v *viewer) openExternally() tea.Cmd {
+func (v *viewer) openExternally(quitOnSuccess bool) tea.Cmd {
 	ctx, path, opener := v.ctx, v.currentPath(), v.opener
 
 	switch path {
@@ -174,7 +174,7 @@ func (v *viewer) openExternally() tea.Cmd {
 	}
 
 	return func() tea.Msg {
-		return openResultMsg{err: opener(ctx, path)}
+		return openResultMsg{err: opener(ctx, path), quit: quitOnSuccess}
 	}
 }
 

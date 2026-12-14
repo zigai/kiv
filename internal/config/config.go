@@ -91,46 +91,47 @@ type ThemeConfig struct {
 }
 
 type KeysConfig struct {
-	ZoomIn       []string `toml:"zoom_in"`
-	ZoomOut      []string `toml:"zoom_out"`
-	Fit          []string `toml:"fit"`
-	FitWidth     []string `toml:"fit_width"`
-	FitHeight    []string `toml:"fit_height"`
-	Native       []string `toml:"native"`
-	PanLeft      []string `toml:"pan_left"`
-	PanRight     []string `toml:"pan_right"`
-	PanUp        []string `toml:"pan_up"`
-	PanDown      []string `toml:"pan_down"`
-	FinePanLeft  []string `toml:"fine_pan_left"`
-	FinePanRight []string `toml:"fine_pan_right"`
-	FinePanUp    []string `toml:"fine_pan_up"`
-	FinePanDown  []string `toml:"fine_pan_down"`
-	NextImage    []string `toml:"next_image"`
-	PrevImage    []string `toml:"prev_image"`
-	FirstImage   []string `toml:"first_image"`
-	LastImage    []string `toml:"last_image"`
-	SetAnchor    []string `toml:"set_anchor"`
-	Compare      []string `toml:"compare"`
-	CycleBG      []string `toml:"cycle_bg"`
-	RotateCW     []string `toml:"rotate_cw"`
-	RotateCCW    []string `toml:"rotate_ccw"`
-	FlipH        []string `toml:"flip_h"`
-	FlipV        []string `toml:"flip_v"`
-	TogglePlay   []string `toml:"toggle_play"`
-	PrevFrame    []string `toml:"prev_frame"`
-	NextFrame    []string `toml:"next_frame"`
-	Borderless   []string `toml:"borderless"`
-	Reload       []string `toml:"reload"`
-	Watch        []string `toml:"watch"`
-	Mark         []string `toml:"mark"`
-	Trash        []string `toml:"trash"`
-	CopyPath     []string `toml:"copy_path"`
-	CopyImage    []string `toml:"copy_image"`
-	OpenExternal []string `toml:"open_external"`
-	Help         []string `toml:"help"`
-	Info         []string `toml:"info"`
-	Jump         []string `toml:"jump"`
-	Quit         []string `toml:"quit"`
+	ZoomIn           []string `toml:"zoom_in"`
+	ZoomOut          []string `toml:"zoom_out"`
+	Fit              []string `toml:"fit"`
+	FitWidth         []string `toml:"fit_width"`
+	FitHeight        []string `toml:"fit_height"`
+	Native           []string `toml:"native"`
+	PanLeft          []string `toml:"pan_left"`
+	PanRight         []string `toml:"pan_right"`
+	PanUp            []string `toml:"pan_up"`
+	PanDown          []string `toml:"pan_down"`
+	FinePanLeft      []string `toml:"fine_pan_left"`
+	FinePanRight     []string `toml:"fine_pan_right"`
+	FinePanUp        []string `toml:"fine_pan_up"`
+	FinePanDown      []string `toml:"fine_pan_down"`
+	NextImage        []string `toml:"next_image"`
+	PrevImage        []string `toml:"prev_image"`
+	FirstImage       []string `toml:"first_image"`
+	LastImage        []string `toml:"last_image"`
+	SetAnchor        []string `toml:"set_anchor"`
+	Compare          []string `toml:"compare"`
+	CycleBG          []string `toml:"cycle_bg"`
+	RotateCW         []string `toml:"rotate_cw"`
+	RotateCCW        []string `toml:"rotate_ccw"`
+	FlipH            []string `toml:"flip_h"`
+	FlipV            []string `toml:"flip_v"`
+	TogglePlay       []string `toml:"toggle_play"`
+	PrevFrame        []string `toml:"prev_frame"`
+	NextFrame        []string `toml:"next_frame"`
+	Borderless       []string `toml:"borderless"`
+	Reload           []string `toml:"reload"`
+	Watch            []string `toml:"watch"`
+	Mark             []string `toml:"mark"`
+	Trash            []string `toml:"trash"`
+	CopyPath         []string `toml:"copy_path"`
+	CopyImage        []string `toml:"copy_image"`
+	OpenExternal     []string `toml:"open_external"`
+	OpenExternalQuit []string `toml:"open_external_quit"`
+	Help             []string `toml:"help"`
+	Info             []string `toml:"info"`
+	Jump             []string `toml:"jump"`
+	Quit             []string `toml:"quit"`
 }
 
 type KeyBinding struct {
@@ -233,13 +234,14 @@ func (k *KeysConfig) SetDefaults() {
 	k.CopyPath = []string{"y"}
 	k.CopyImage = []string{"Y"}
 	k.OpenExternal = []string{"o"}
+	k.OpenExternalQuit = []string{"O"}
 	k.Help = []string{"?"}
 	k.Info = []string{"i"}
 	k.Jump = []string{"/"}
 	k.Quit = []string{"q"}
 }
 
-func (k KeysConfig) Bindings() []KeyBinding {
+func (k *KeysConfig) Bindings() []KeyBinding {
 	return []KeyBinding{
 		{Name: "zoom_in", Keys: k.ZoomIn},
 		{Name: "zoom_out", Keys: k.ZoomOut},
@@ -277,6 +279,7 @@ func (k KeysConfig) Bindings() []KeyBinding {
 		{Name: "copy_path", Keys: k.CopyPath},
 		{Name: "copy_image", Keys: k.CopyImage},
 		{Name: "open_external", Keys: k.OpenExternal},
+		{Name: "open_external_quit", Keys: k.OpenExternalQuit},
 		{Name: "help", Keys: k.Help},
 		{Name: "info", Keys: k.Info},
 		{Name: "jump", Keys: k.Jump},
