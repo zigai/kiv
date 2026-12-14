@@ -70,6 +70,7 @@ type Options struct {
 	Opener           func(context.Context, string) error
 	ClipboardCopy    func(context.Context, []byte) error
 	Trasher          func(context.Context, string) error
+	ResizePopup      func(ctx context.Context, imgW int, imgH int, borderless bool)
 	Watcher          *sys.Watcher // created on demand when nil; a given watcher is not closed
 
 	// Width and Height are the terminal size in cells. When both are set, the
@@ -176,6 +177,8 @@ type viewer struct {
 	opener        func(context.Context, string) error
 	clipboardCopy func(context.Context, []byte) error
 	trasher       func(context.Context, string) error
+	resizePopup   func(context.Context, int, int, bool)
+	resizeCancel  context.CancelFunc
 	writeRaw      func(string)
 	quitFast      func()
 
@@ -307,6 +310,7 @@ func NewModel(ctx context.Context, opts Options) Model {
 		opener:           opts.Opener,
 		clipboardCopy:    opts.ClipboardCopy,
 		trasher:          opts.Trasher,
+		resizePopup:      opts.ResizePopup,
 		writeRaw:         opts.WriteRaw,
 		altReported:      opts.WriteRaw != nil,
 		quitFast:         opts.QuitFast,
@@ -586,6 +590,30 @@ func (v *viewer) anchorPath() string {
 	}
 
 	return v.paths[v.compareIndex]
+}
+
+func (v *viewer) requestPopupResize(imgW int, imgH int) tea.Cmd {
+	if v.resizePopup == nil || imgW <= 0 || imgH <= 0 {
+		return nil
+	}
+
+	if v.resizeCancel != nil {
+		v.resizeCancel()
+	}
+
+	ctx, cancel := context.WithCancel(v.ctx)
+	v.resizeCancel = cancel
+
+	resize := v.resizePopup
+	borderless := v.borderless
+
+	return func() tea.Msg {
+		defer cancel()
+
+		resize(ctx, imgW, imgH, borderless)
+
+		return nil
+	}
 }
 
 // relayout applies the current canvas geometry to the viewport and redraws.

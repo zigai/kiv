@@ -103,6 +103,7 @@ type rootOptions struct {
 	watch       bool
 	output      bool
 	borderless  bool
+	resizePopup bool
 	protocol    string
 	background  string
 	fitSize     string
@@ -202,6 +203,7 @@ func (o *rootOptions) addViewerFlags(flags *pflag.FlagSet) {
 	flags.BoolVarP(&o.watch, "watch", "w", false, "Reload image when file changes")
 	flags.BoolVarP(&o.output, "output", "o", false, "Print marked paths to stdout on exit")
 	flags.BoolVar(&o.borderless, "borderless", false, "Hide border and footer on startup")
+	flags.BoolVar(&o.resizePopup, "resize-popup", true, "Resize tmux popup to match each image")
 	flags.BoolVar(&o.native, "native", false, "Start at 1:1 native pixel zoom")
 	flags.BoolVarP(&o.compare, "compare", "c", false, "Start with before/after compare armed")
 	flags.StringVar(&o.background, "bg", "dark", "Set background")
@@ -404,6 +406,10 @@ func (o *rootOptions) applyConfig(flags *pflag.FlagSet, cfg config.Config) {
 
 	if !flags.Changed("borderless") {
 		o.borderless = cfg.Viewer.Borderless
+	}
+
+	if !flags.Changed("resize-popup") {
+		o.resizePopup = cfg.Viewer.ResizePopup
 	}
 
 	if !flags.Changed("native") {

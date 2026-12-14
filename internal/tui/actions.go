@@ -104,11 +104,17 @@ func (v *viewer) applyTransform(change func(media.Transform) media.Transform) te
 	case viewport.FitContain, viewport.FitNone:
 	}
 
-	return v.showFrame()
+	return tea.Batch(v.requestPopupResize(width, height), v.showFrame())
 }
 
 func (v *viewer) toggleBorderless() tea.Cmd {
 	v.borderless = !v.borderless
+
+	if v.active != nil {
+		width, height := v.transforms[v.currentPath()].Dimensions(v.active.Width, v.active.Height)
+
+		return tea.Batch(v.requestPopupResize(width, height), v.relayout())
+	}
 
 	return v.relayout()
 }

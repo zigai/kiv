@@ -123,6 +123,11 @@ func (o *rootOptions) view(
 	tmux := kitty.DetectTmux(ctx)
 	opts.Framing = tmux.Framing
 	opts.MaxUploadBytes = tmux.MaxImageBytes
+
+	if o.resizePopup && tmux.PopupPane != "" {
+		opts.ResizePopup = newTmuxPopupResizer(tmux.PopupPane, nil)
+	}
+
 	caps := kitty.ProbeTerminal(fd, opts.Protocol, opts.Framing)
 	opts.ProtocolFallback = opts.Protocol == kitty.ProtocolAuto &&
 		caps.Protocol == kitty.ProtocolHalfblock

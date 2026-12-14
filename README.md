@@ -93,6 +93,7 @@ Viewer:
   -w, --watch                            Reload image when file changes
   -o, --output                           Print marked paths to stdout on exit
       --borderless                       Hide border and footer on startup
+      --resize-popup                     Resize tmux popup to match each image (default: true)
       --native                           Start at 1:1 native pixel zoom
   -c, --compare                          Start with before/after compare armed
       --bg <dark|light|checker>          Set background (default: dark)

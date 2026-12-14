@@ -38,7 +38,9 @@ type flagRow struct {
 var rootFlagGroups = []flagGroup{
 	{
 		title: "Viewer",
-		names: []string{"watch", "output", "borderless", "native", "compare", "bg", "protocol"},
+		names: []string{
+			"watch", "output", "borderless", "resize-popup", "native", "compare", "bg", "protocol",
+		},
 	},
 	{
 		title: "Gallery",

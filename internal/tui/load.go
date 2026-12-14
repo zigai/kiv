@@ -214,6 +214,8 @@ func (v *viewer) display(img *media.Image) tea.Cmd {
 	width, height := v.transforms[path].Dimensions(img.Width, img.Height)
 	v.vp = viewport.New(width, height, v.canvasCols(), v.canvasRows(), v.cellW, v.cellH)
 
+	synced := v.pendingSync != nil
+
 	switch {
 	case v.pendingSync != nil:
 		v.vp.SyncFrom(*v.pendingSync)
@@ -224,6 +226,10 @@ func (v *viewer) display(img *media.Image) tea.Cmd {
 	v.pendingSync = nil
 
 	var cmds []tea.Cmd
+
+	if !synced {
+		cmds = append(cmds, v.requestPopupResize(width, height))
+	}
 
 	if replacesText {
 		// The message text must be erased before the image is placed over it.

@@ -62,6 +62,7 @@ type ViewerConfig struct {
 	Compare     bool    `toml:"compare"`
 	Watch       bool    `toml:"watch"`
 	Autoplay    bool    `toml:"autoplay"`
+	ResizePopup bool    `toml:"resize_popup"`
 	ZoomStep    float64 `toml:"zoom_step"`
 	PanStep     float64 `toml:"pan_step"`
 	FinePanStep float64 `toml:"fine_pan_step"`
@@ -176,6 +177,7 @@ func (c *Config) SetDefaults() {
 		Compare:     false,
 		Watch:       false,
 		Autoplay:    true,
+		ResizePopup: true,
 		ZoomStep:    defaultZoomStep,
 		PanStep:     defaultPanStep,
 		FinePanStep: defaultFinePanStep,

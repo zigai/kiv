@@ -2430,3 +2430,88 @@ func TestExternalOpenerArgs(t *testing.T) {
 		}
 	})
 }
+
+func TestPopupResizeAdaptsOnNavigateRotateAndBorderless(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		type resizeCall struct {
+			w, h       int
+			borderless bool
+		}
+
+		var calls []resizeCall
+
+		opts := bytesOptions(map[string][]byte{
+			"/a.png": pngData(t, 16, 4, color.RGBA{R: 255, A: 255}),
+			"/b.png": pngData(t, 4, 12, color.RGBA{G: 255, A: 255}),
+		}, "/a.png", "/b.png")
+		opts.ResizePopup = func(_ context.Context, w int, h int, borderless bool) {
+			calls = append(calls, resizeCall{w: w, h: h, borderless: borderless})
+		}
+
+		s := newBubbleSession(t, opts)
+		defer s.close()
+
+		s.resize(80, 24)
+
+		if len(calls) != 1 || calls[0] != (resizeCall{w: 16, h: 4, borderless: false}) {
+			t.Fatalf("initial calls = %+v, want 16x4 framed", calls)
+		}
+
+		// Navigating to a portrait image resizes to its aspect ratio.
+		s.press("]")
+
+		if len(calls) != 2 || calls[1] != (resizeCall{w: 4, h: 12, borderless: false}) {
+			t.Fatalf("after next calls = %+v, want 4x12 framed", calls)
+		}
+
+		// Rotating swaps dimensions and adapts the popup.
+		s.press("r")
+
+		if len(calls) != 3 || calls[2] != (resizeCall{w: 12, h: 4, borderless: false}) {
+			t.Fatalf("after rotate calls = %+v, want 12x4 framed", calls)
+		}
+
+		// Toggling borderless passes the updated borderless state.
+		s.press("tab")
+
+		if len(calls) != 4 || calls[3] != (resizeCall{w: 12, h: 4, borderless: true}) {
+			t.Fatalf("after borderless calls = %+v, want 12x4 borderless", calls)
+		}
+
+		// Synced compare flip keeps the popup size stable.
+		s.press("space")
+
+		if len(calls) != 4 {
+			t.Fatalf("compare flip should not resize popup: calls = %+v", calls)
+		}
+	})
+}
+
+func TestPopupResizeCancelsSupersededRequest(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		firstStarted := make(chan struct{})
+		firstCanceled := make(chan struct{})
+
+		opts := bytesOptions(map[string][]byte{
+			"/a.png": pngData(t, 16, 4, color.RGBA{R: 255, A: 255}),
+			"/b.png": pngData(t, 4, 12, color.RGBA{G: 255, A: 255}),
+		}, "/a.png", "/b.png")
+		opts.ResizePopup = func(ctx context.Context, w int, _ int, _ bool) {
+			if w == 16 {
+				close(firstStarted)
+				<-ctx.Done()
+				close(firstCanceled)
+			}
+		}
+
+		s := newBubbleSession(t, opts)
+		defer s.close()
+
+		s.resize(80, 24)
+		<-firstStarted
+
+		// Navigating cancels the still-running first resize request.
+		s.press("]")
+		<-firstCanceled
+	})
+}

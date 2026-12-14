@@ -44,6 +44,7 @@ func TestLoadDefaultsWhenNoFilesExist(t *testing.T) {
 		Compare:     false,
 		Watch:       false,
 		Autoplay:    true,
+		ResizePopup: true,
 		ZoomStep:    1.1,
 		PanStep:     6.0,
 		FinePanStep: 1.0,
