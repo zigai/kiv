@@ -30,6 +30,10 @@ const (
 	lightLevel        = 0xf2
 	checkerLightLevel = 0xcc
 	checkerDarkLevel  = 0x99
+
+	// pngShrinkMargin leaves headroom when scaling down an image whose encoded
+	// PNG still exceeded MaxBytes.
+	pngShrinkMargin = 0.85
 )
 
 // ErrInvalidBackground reports an unknown background name.
@@ -242,39 +246,130 @@ func (img *Image) Render(frameIdx int, tr Transform, bg Background) (image.Image
 	return rendered, pngBytes, nil
 }
 
-// RenderCapped behaves like [Image.Render] while downscaling the output when
-// maxBytes > 0 so decoded RGBA pixels and the PNG payload both fit within
-// maxBytes. It returns the pixel dimensions of the encoded PNG.
+// RenderLimits bounds the dimensions and byte size of a rendered image. Zero
+// values leave the corresponding limit unbounded.
+//
+//exhaustruct:optional
+type RenderLimits struct {
+	MaxDim   int   // maximum width or height in pixels
+	MaxBytes int64 // maximum decoded RGBA bytes and encoded PNG bytes
+}
+
+// RenderCapped behaves like [Image.Render] while downscaling the output so its
+// dimensions, decoded RGBA pixels, and PNG payload fit within limits. It
+// returns the pixel dimensions of the encoded PNG.
 func (img *Image) RenderCapped(
 	frameIdx int,
 	tr Transform,
 	bg Background,
-	maxBytes int64,
+	limits RenderLimits,
 ) (int, int, []byte, error) {
 	w, h := tr.Dimensions(img.Width, img.Height)
-	maxPixels := maxBytes / rgbaPixelSize
+	dstW, dstH := fitLimits(w, h, limits)
 
-	if maxBytes <= 0 || int64(w)*int64(h) <= maxPixels {
+	if dstW == w && dstH == h {
 		_, pngBytes, err := img.Render(frameIdx, tr, bg)
 		if err != nil {
 			return 0, 0, nil, err
 		}
 
-		if maxBytes <= 0 || int64(len(pngBytes)) <= maxBytes {
+		if limits.MaxBytes <= 0 || int64(len(pngBytes)) <= limits.MaxBytes {
 			return w, h, pngBytes, nil
 		}
 	}
 
-	dstW, dstH := fitPixelBudget(w, h, max(maxPixels, 1))
 	rendered := img.RenderImage(frameIdx, tr, bg)
-	scaled := downscaleThumbnail(rendered, !img.HasAlpha, dstW, dstH)
 
-	pngBytes, err := encodePNG(scaled, png.BestSpeed)
-	if err != nil {
-		return 0, 0, nil, fmt.Errorf("render %q: %w", img.Path, err)
+	return img.encodeCapped(rendered, dstW, dstH, limits.MaxBytes)
+}
+
+// RenderImageCapped behaves like [Image.RenderImage] while downscaling the
+// result to fit within limits.
+func (img *Image) RenderImageCapped(
+	frameIdx int,
+	tr Transform,
+	bg Background,
+	limits RenderLimits,
+) image.Image {
+	rendered := img.RenderImage(frameIdx, tr, bg)
+	bounds := rendered.Bounds()
+	srcW, srcH := bounds.Dx(), bounds.Dy()
+
+	dstW, dstH := fitLimits(srcW, srcH, limits)
+	if dstW == srcW && dstH == srcH {
+		return rendered
 	}
 
-	return dstW, dstH, pngBytes, nil
+	return downscaleThumbnail(rendered, !img.HasAlpha, dstW, dstH)
+}
+
+func (img *Image) encodeCapped(
+	rendered image.Image,
+	dstW int,
+	dstH int,
+	maxBytes int64,
+) (int, int, []byte, error) {
+	bounds := rendered.Bounds()
+	srcW, srcH := bounds.Dx(), bounds.Dy()
+	curW, curH := dstW, dstH
+
+	for {
+		out := rendered
+		if curW != srcW || curH != srcH {
+			out = downscaleThumbnail(rendered, !img.HasAlpha, curW, curH)
+		}
+
+		level := png.BestSpeed
+		if maxBytes > 0 && curW == srcW && curH == srcH {
+			level = png.DefaultCompression
+		}
+
+		pngBytes, err := encodePNG(out, level)
+		if err != nil {
+			return 0, 0, nil, fmt.Errorf("render %q: %w", img.Path, err)
+		}
+
+		if maxBytes <= 0 || int64(len(pngBytes)) <= maxBytes || (curW <= 1 && curH <= 1) {
+			return curW, curH, pngBytes, nil
+		}
+
+		curPixels := int64(curW) * int64(curH)
+		ratio := float64(maxBytes) / float64(len(pngBytes)) * pngShrinkMargin
+		scaled := int64(float64(curPixels) * ratio)
+		nextPixels := max(min(scaled, curPixels-1), 1)
+		curW, curH = fitPixelBudget(curW, curH, nextPixels)
+	}
+}
+
+func fitLimits(w int, h int, limits RenderLimits) (int, int) {
+	if w <= 0 || h <= 0 {
+		return w, h
+	}
+
+	dstW, dstH := w, h
+
+	if limits.MaxDim > 0 && max(dstW, dstH) > limits.MaxDim {
+		if dstW >= dstH {
+			dstH = min(
+				limits.MaxDim,
+				max(1, int(math.Round(float64(dstH)*float64(limits.MaxDim)/float64(dstW)))),
+			)
+			dstW = limits.MaxDim
+		} else {
+			dstW = min(
+				limits.MaxDim,
+				max(1, int(math.Round(float64(dstW)*float64(limits.MaxDim)/float64(dstH)))),
+			)
+			dstH = limits.MaxDim
+		}
+	}
+
+	if limits.MaxBytes > 0 {
+		maxPixels := max(limits.MaxBytes/rgbaPixelSize, 1)
+		dstW, dstH = fitPixelBudget(dstW, dstH, maxPixels)
+	}
+
+	return dstW, dstH
 }
 
 func fitPixelBudget(w int, h int, maxPixels int64) (int, int) {
@@ -286,13 +381,11 @@ func fitPixelBudget(w int, h int, maxPixels int64) (int, int) {
 	dstW := max(1, int(math.Floor(float64(w)*scale)))
 	dstH := max(1, int(math.Floor(float64(h)*scale)))
 
-	for int64(dstW)*int64(dstH) > maxPixels {
-		if dstW >= dstH && dstW > 1 {
-			dstW--
-		} else if dstH > 1 {
-			dstH--
+	if int64(dstW)*int64(dstH) > maxPixels {
+		if dstW >= dstH {
+			dstW = max(1, int(maxPixels/int64(dstH)))
 		} else {
-			break
+			dstH = max(1, int(maxPixels/int64(dstW)))
 		}
 	}
 

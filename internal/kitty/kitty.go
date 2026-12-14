@@ -16,6 +16,10 @@ import (
 )
 
 const (
+	// MaxImageDimension is the largest width or height that Kitty and Ghostty
+	// accept in a single graphics upload.
+	MaxImageDimension = 10000
+
 	chunkBytes        = 3072 // encodes to exactly 4096 base64 chars
 	encodedChunkBytes = 4096
 	headerBytes       = 64

@@ -45,6 +45,7 @@ type frameUploadedMsg struct {
 type frameEncoder struct {
 	framing        kitty.Framing
 	localTransport bool
+	maxUploadDim   int
 	maxUploadBytes int64
 	shared         *sharedPixels
 }
@@ -52,18 +53,23 @@ type frameEncoder struct {
 func (e frameEncoder) encode(target renderTarget, id uint32) (frameUpload, error) {
 	img, key := target.img, target.key
 	w, h := key.transform.Dimensions(img.Width, img.Height)
-	fitsBudget := e.maxUploadBytes <= 0 || int64(w)*int64(h) <= e.maxUploadBytes/4
+	limits := media.RenderLimits{MaxDim: e.maxUploadDim, MaxBytes: e.maxUploadBytes}
+	fitsDirect := (limits.MaxDim <= 0 || max(w, h) <= limits.MaxDim) &&
+		(limits.MaxBytes <= 0 || int64(w)*int64(h) <= limits.MaxBytes/4)
 
-	if e.localTransport && fitsBudget {
-		if path, ok := readablePNG(img, key); ok {
-			return frameUpload{seq: kitty.UploadFile(id, path), width: w, height: h}, nil
+	if e.localTransport {
+		if fitsDirect {
+			if path, ok := readablePNG(img, key); ok {
+				return frameUpload{seq: kitty.UploadFile(id, path), width: w, height: h}, nil
+			}
 		}
 
-		pixels := img.RenderImage(key.frame, key.transform, key.bg)
+		pixels := img.RenderImageCapped(key.frame, key.transform, key.bg, limits)
+		size := pixels.Bounds().Size()
 
 		// The PNG path below works without shared memory, such as when it is full.
 		if upload, err := e.shared.upload(id, pixels); err == nil {
-			upload.width, upload.height = w, h
+			upload.width, upload.height = size.X, size.Y
 
 			return upload, nil
 		}
@@ -73,7 +79,7 @@ func (e frameEncoder) encode(target renderTarget, id uint32) (frameUpload, error
 		key.frame,
 		key.transform,
 		key.bg,
-		e.maxUploadBytes,
+		limits,
 	)
 	if err != nil {
 		return frameUpload{}, fmt.Errorf("prepare upload: %w", err)

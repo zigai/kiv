@@ -2073,6 +2073,57 @@ func TestMaxUploadBytesDownscalesUploadAndScalesCrop(t *testing.T) {
 	})
 }
 
+func TestMaxUploadDimDownscalesTallImageAndScalesCrop(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		opts := bytesOptions(
+			map[string][]byte{
+				"tall.png": pngData(
+					t,
+					10,
+					kitty.MaxImageDimension+1,
+					color.RGBA{R: 40, G: 120, B: 200, A: 255},
+				),
+			},
+			"tall.png",
+		)
+		s := newBubbleSession(t, opts)
+		raw := s.resize(80, 30)
+
+		requireContains(t, s.footer(), fmt.Sprintf("10×%d", kitty.MaxImageDimension+1))
+		requireContains(t, raw, fmt.Sprintf("w=10,h=%d", kitty.MaxImageDimension))
+	})
+}
+
+func TestMaxUploadDimSkipsDirectFileUploadOnLocalTransport(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "wide.png")
+		if err := os.WriteFile(
+			path,
+			pngData(t, 200, 40, color.RGBA{R: 20, G: 160, B: 80, A: 255}),
+			0o600,
+		); err != nil {
+			t.Fatalf("write png: %v", err)
+		}
+
+		opts := tui.Options{
+			Paths:          []string{path},
+			LocalTransport: true,
+			MaxUploadDim:   100,
+			CellW:          10,
+			CellH:          20,
+		}
+		s := newBubbleSession(t, opts)
+		raw := s.resize(80, 30)
+
+		if fileUpload.MatchString(raw) {
+			t.Fatalf("expected oversized PNG to skip direct file upload, got %q", raw)
+		}
+
+		requireContains(t, s.footer(), "200×40")
+		requireContains(t, raw, "w=100,h=20")
+	})
+}
+
 func TestCustomKeybindingsAndHelpOverlay(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		keys := config.DefaultKeys()
