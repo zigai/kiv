@@ -51,7 +51,7 @@ kiv -w render.png
 
 ### Controls
 
-Press `?` inside the viewer for the full keybinding overlay.
+Press `?` inside the viewer for the scrollable keybinding overlay: `u` toggles unbound actions and `a` toggles config action names. Every key, including `Esc`, `Ctrl+C`, and the picker and confirmation keys, is rebindable.
 
 | Key                            | Action                                                       |
 | ------------------------------ | ------------------------------------------------------------ |
@@ -110,6 +110,7 @@ Config:
       --config <path>                    Load extra config file
       --no-config                        Ignore config files on disk
       --init-config                      Write default config file
+      --list-keys                        List all keybinding actions and active keys
 
 Actions:
       --fit-size <cols>x<rows>           Print popup dimensions for terminal
@@ -123,7 +124,7 @@ Actions:
 
 `kiv` reads `~/.config/kiv/config.toml`, `KIV_*` environment variables, and CLI flags in that order. Pass `--config <path>` to layer another file on top, or `--no-config` to ignore files on disk. Run `kiv --init-config` to write a starter file with every setting and keybinding.
 
-Settings sit in the `[viewer]`, `[gallery]`, `[actions]`, `[theme]`, and `[keys]` tables. Environment variables join the table and key with an underscore, such as `KIV_VIEWER_BORDERLESS=true`.
+Settings sit in the `[viewer]`, `[gallery]`, `[actions]`, `[theme]`, and scoped `[keys.<scope>]` tables: `[keys.global]`, `[keys.viewer]`, `[keys.overlay]`, `[keys.help]`, `[keys.info]`, `[keys.picker]`, and `[keys.confirm]`. Environment variables join the table and key with an underscore for non-keybinding settings, such as `KIV_VIEWER_BORDERLESS=true`.
 
 ```toml
 [viewer]
@@ -140,12 +141,19 @@ confirm_trash = true
 [theme]
 accent = "#e5e5e5"
 
-[keys]
+[keys.global]
+quit = ["ctrl+x"]
+
+[keys.viewer]
 quit = ["q"]
+first_image = ["g g", "home"]
 trash = []
+
+[keys.overlay]
+close_overlay = ["ctrl+g"]
 ```
 
-Setting a key to `[]` unbinds it. `ctrl+c` and `esc` are reserved.
+Setting an action to `[]` unbinds it, and a space separates the keys of a sequence such as `g g`. Run `kiv --list-keys` to print every action with its active keys, or `kiv --init-config` to write them all to a file.
 
 ## License
 

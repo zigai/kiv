@@ -914,3 +914,129 @@ func TestInitConfig(t *testing.T) {
 		t.Fatalf("custom config not written: %v", err)
 	}
 }
+
+// keyListLine returns the fields of the action row in a --list-keys section.
+func keyListLine(t *testing.T, stdout string, scope string, action string) string {
+	t.Helper()
+
+	_, rest, ok := strings.Cut(stdout, "[keys."+scope+"]\n")
+	if !ok {
+		t.Fatalf("--list-keys is missing [keys.%s] in:\n%s", scope, stdout)
+	}
+
+	section, _, _ := strings.Cut(rest, "\n\n")
+
+	for line := range strings.SplitSeq(section, "\n") {
+		if fields := strings.Fields(line); len(fields) > 0 && fields[0] == action {
+			return strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(line), action))
+		}
+	}
+
+	t.Fatalf("[keys.%s] is missing action %q in:\n%s", scope, action, section)
+
+	return ""
+}
+
+func TestListKeysShowsEveryScopeAndAction(t *testing.T) {
+	stdout, stderr, code := runCLI(t, untouchedReader{t: t}, "--list-keys", "--no-config")
+	if code != 0 || stderr != "" {
+		t.Fatalf("--list-keys: code=%d stderr=%q", code, stderr)
+	}
+
+	prev := -1
+
+	for _, scope := range []string{"viewer", "overlay", "help", "info", "picker", "confirm", "global"} {
+		idx := strings.Index(stdout, "[keys."+scope+"]\n")
+		if idx <= prev {
+			t.Errorf("[keys.%s] misplaced after offset %d in:\n%s", scope, prev, stdout)
+		}
+
+		prev = idx
+	}
+
+	for _, test := range []struct {
+		scope, action, wantKeys string
+	}{
+		{"viewer", "zoom_in", "+ / = / z"},
+		{"viewer", "quit", "q / esc"},
+		{"global", "quit", "ctrl+c"},
+		{"picker", "accept", "enter"},
+		{"confirm", "confirm", "y / Y"},
+		{"viewer", "pan_edge_top", "—"},
+		{"viewer", "zoom_50", "—"},
+		{"viewer", "quit_no_output", "—"},
+	} {
+		line := keyListLine(t, stdout, test.scope, test.action)
+		if !strings.HasPrefix(line, test.wantKeys+" ") {
+			t.Errorf("[keys.%s] %s = %q, want %q", test.scope, test.action, line, test.wantKeys)
+		}
+	}
+}
+
+func TestListKeysReflectsCustomBindings(t *testing.T) {
+	custom := filepath.Join(t.TempDir(), "custom.toml")
+	toml := "[keys.viewer]\n" +
+		"first_image = [\"g g\", \"home\"]\n" +
+		"quit = [\"q\"]\n" +
+		"trash = []\n" +
+		"\n[keys.global]\n" +
+		"quit = [\"ctrl+x\"]\n" +
+		"\n[keys.overlay]\n" +
+		"close_overlay = [\"ctrl+g\"]\n"
+
+	if err := os.WriteFile(custom, []byte(toml), 0o600); err != nil {
+		t.Fatalf("write config: %v", err)
+	}
+
+	stdout, stderr, code := runCLI(t, nil, "--list-keys", "--no-config", "--config", custom)
+	if code != 0 || stderr != "" {
+		t.Fatalf("--list-keys --config: code=%d stderr=%q", code, stderr)
+	}
+
+	for _, test := range []struct {
+		scope, action, wantKeys string
+	}{
+		{"viewer", "first_image", "g g / home"}, //nolint:dupword // key sequence
+		{"viewer", "quit", "q"},
+		{"viewer", "trash", "—"},
+		{"global", "quit", "ctrl+x"},
+		{"overlay", "close_overlay", "ctrl+g"},
+		{"viewer", "zoom_in", "+ / = / z"},
+	} {
+		line := keyListLine(t, stdout, test.scope, test.action)
+		if !strings.HasPrefix(line, test.wantKeys+" ") {
+			t.Errorf("[keys.%s] %s = %q, want %q", test.scope, test.action, line, test.wantKeys)
+		}
+	}
+}
+
+func TestListKeysRejectsInvalidBindings(t *testing.T) {
+	custom := filepath.Join(t.TempDir(), "custom.toml")
+	toml := "[keys.viewer]\nquit = [\"q\"]\nfit = [\"q\"]\n"
+
+	if err := os.WriteFile(custom, []byte(toml), 0o600); err != nil {
+		t.Fatalf("write config: %v", err)
+	}
+
+	stdout, stderr, code := runCLI(t, nil, "--list-keys", "--no-config", "--config", custom)
+	if code != 1 || stdout != "" || strings.Contains(stderr, "Usage:") {
+		t.Fatalf("code=%d stdout=%q stderr=%q, want exit 1 without usage", code, stdout, stderr)
+	}
+}
+
+func TestHelpListsListKeysUnderConfig(t *testing.T) {
+	stdout, stderr, code := runCLI(t, nil, "--help")
+	if code != 0 || stderr != "" {
+		t.Fatalf("--help: code=%d stderr=%q", code, stderr)
+	}
+
+	_, afterConfig, ok := strings.Cut(stdout, "\nConfig:\n")
+	if !ok {
+		t.Fatalf("--help is missing Config: in:\n%s", stdout)
+	}
+
+	config, _, _ := strings.Cut(afterConfig, "\n\n")
+	if !strings.Contains(config, "--list-keys") {
+		t.Errorf("--list-keys is not under Config: in:\n%s", config)
+	}
+}

@@ -30,7 +30,7 @@ var rootFlagGroups = []flagGroup{
 	},
 	{
 		title: "Config",
-		names: []string{configFlag, noConfigFlag, initConfigFlag},
+		names: []string{configFlag, noConfigFlag, initConfigFlag, listKeysFlag},
 	},
 	{
 		title: "Actions",

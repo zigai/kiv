@@ -14,12 +14,14 @@ import (
 	"strconv"
 	"strings"
 	"syscall"
+	"unicode/utf8"
 
 	"github.com/spf13/cobra"
 	"github.com/spf13/pflag"
 	"golang.org/x/sys/unix"
 
 	"github.com/zigai/kiv/internal/config"
+	"github.com/zigai/kiv/internal/keymap"
 	"github.com/zigai/kiv/internal/media"
 )
 
@@ -48,6 +50,7 @@ const (
 	fitSizeFlag    = "fit-size"
 	indexFlag      = "index"
 	initConfigFlag = "init-config"
+	listKeysFlag   = "list-keys"
 	noConfigFlag   = "no-config"
 	thumbFlag      = "thumb"
 
@@ -112,6 +115,7 @@ type rootOptions struct {
 	configPath  string
 	noConfig    bool
 	initConfig  bool
+	listKeys    bool
 
 	completionShell string
 
@@ -224,6 +228,7 @@ func (o *rootOptions) addConfigFlags(flags *pflag.FlagSet) {
 	flags.StringVar(&o.configPath, configFlag, "", "Load extra config file")
 	flags.BoolVar(&o.noConfig, noConfigFlag, false, "Ignore config files on disk")
 	flags.BoolVar(&o.initConfig, initConfigFlag, false, "Write default config file")
+	flags.BoolVar(&o.listKeys, listKeysFlag, false, "List all keybinding actions and active keys")
 
 	setMetavar(flags, configFlag, "<path>")
 }
@@ -267,7 +272,7 @@ func (o *rootOptions) validate(cmd *cobra.Command, args []string) error {
 		}
 	}
 
-	if o.showVersion || o.completionShell != "" || o.initConfig {
+	if o.showVersion || o.completionShell != "" || o.initConfig || o.listKeys {
 		return nil
 	}
 
@@ -343,6 +348,10 @@ func (o *rootOptions) run(cmd *cobra.Command, args []string) error {
 		return o.writeDefaultConfig(cmd)
 	}
 
+	if o.listKeys {
+		return o.printKeys(cmd)
+	}
+
 	if err := o.loadConfig(cmd); err != nil {
 		return err
 	}
@@ -376,6 +385,70 @@ func (o *rootOptions) writeDefaultConfig(cmd *cobra.Command) error {
 	}
 
 	return nil
+}
+
+func (o *rootOptions) printKeys(cmd *cobra.Command) error {
+	cfg, err := config.Load(config.LoadOptions{Path: o.configPath, NoConfig: o.noConfig})
+	if err != nil {
+		// config.Load names the failing step already.
+		return err //nolint:wrapcheck // wrapped at the config boundary
+	}
+
+	km, err := cfg.Keys.Compile()
+	if err != nil {
+		// Compile names the failing step already.
+		return err //nolint:wrapcheck // wrapped at the config boundary
+	}
+
+	type keyRow struct{ name, keys, desc string }
+
+	scopes := keyListScopes()
+	sections := make([][]keyRow, len(scopes))
+
+	var nameWidth, keysWidth int
+
+	for i, scope := range scopes {
+		for _, spec := range keymap.ScopeSpecs(scope) {
+			row := keyRow{
+				name: spec.Name,
+				keys: km.FormatBindings(scope, spec.Action),
+				desc: spec.Description,
+			}
+			nameWidth = max(nameWidth, len(row.name))
+			keysWidth = max(keysWidth, utf8.RuneCountInString(row.keys))
+			sections[i] = append(sections[i], row)
+		}
+	}
+
+	var b strings.Builder
+
+	for i, scope := range scopes {
+		if i > 0 {
+			b.WriteByte('\n')
+		}
+
+		fmt.Fprintf(&b, "[keys.%s]\n", scope)
+
+		for _, row := range sections[i] {
+			keysPad := strings.Repeat(" ", keysWidth-utf8.RuneCountInString(row.keys))
+			fmt.Fprintf(&b, "  %-*s  %s%s  %s\n", nameWidth, row.name, row.keys, keysPad, row.desc)
+		}
+	}
+
+	if _, err := io.WriteString(cmd.OutOrStdout(), b.String()); err != nil {
+		return fmt.Errorf("print keys: %w", err)
+	}
+
+	return nil
+}
+
+// keyListScopes puts the global fallback scope after the scopes it backs up.
+func keyListScopes() []keymap.Scope {
+	scopes := slices.DeleteFunc(keymap.AllScopes(), func(s keymap.Scope) bool {
+		return s == keymap.ScopeGlobal
+	})
+
+	return append(scopes, keymap.ScopeGlobal)
 }
 
 func (o *rootOptions) loadConfig(cmd *cobra.Command) error {
