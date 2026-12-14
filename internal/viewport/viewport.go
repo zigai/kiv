@@ -181,6 +181,43 @@ func (s *State) SetNative() {
 	s.Clamp()
 }
 
+// SetScale sets a manual zoom, ignoring non-positive and non-finite values.
+func (s *State) SetScale(scale float64) {
+	if scale <= 0 || math.IsNaN(scale) || math.IsInf(scale, 0) {
+		return
+	}
+
+	s.Scale = clampScale(scale, minAbsScale)
+	s.FitMode = FitNone
+	s.Clamp()
+}
+
+func (s *State) Center() {
+	s.CenterX = float64(s.ImageW) / halfDivisor
+	s.CenterY = float64(s.ImageH) / halfDivisor
+	s.Clamp()
+}
+
+// PanToEdge jumps to the left, right, top, or bottom edge for a negative or
+// positive dx or dy, leaving an axis with a zero delta where it is.
+func (s *State) PanToEdge(dx int, dy int) {
+	switch {
+	case dx < 0:
+		s.CenterX = 0
+	case dx > 0:
+		s.CenterX = float64(s.ImageW)
+	}
+
+	switch {
+	case dy < 0:
+		s.CenterY = 0
+	case dy > 0:
+		s.CenterY = float64(s.ImageH)
+	}
+
+	s.Clamp()
+}
+
 // ZoomBy multiplies scale by factor while pinning the source pixel under
 // (cursorCol, cursorRow) in canvas cell coordinates.
 func (s *State) ZoomBy(factor float64, cursorCol int, cursorRow int) {

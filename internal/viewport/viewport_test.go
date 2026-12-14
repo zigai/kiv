@@ -370,6 +370,216 @@ func TestAxisFitScaleDegenerateDimensions(t *testing.T) {
 	}
 }
 
+func TestSetScaleSetsManualZoom(t *testing.T) {
+	for _, scale := range []float64{0.5, 2.0} {
+		vp := viewport.New(2000, 1200, 80, 30, 10, 20)
+
+		vp.SetScale(scale)
+
+		if vp.Scale != scale {
+			t.Fatalf("scale = %v, want %v", vp.Scale, scale)
+		}
+
+		assertFitMode(t, vp, viewport.FitNone)
+
+		if got, want := vp.ZoomPercent(), int(scale*100); got != want {
+			t.Fatalf("zoom percent = %d, want %d", got, want)
+		}
+	}
+}
+
+func TestSetScalePreservesCenter(t *testing.T) {
+	vp := viewport.New(2000, 1200, 80, 30, 10, 20)
+	vp.SetNative()
+	vp.PanCells(-10, -5)
+
+	centerX, centerY := vp.CenterX, vp.CenterY
+
+	vp.SetScale(2.0)
+
+	if vp.CenterX != centerX || vp.CenterY != centerY {
+		t.Fatalf("center = (%v,%v), want (%v,%v)", vp.CenterX, vp.CenterY, centerX, centerY)
+	}
+}
+
+func TestSetScaleClampsToZoomRange(t *testing.T) {
+	vp := viewport.New(2000, 1200, 80, 30, 10, 20)
+
+	vp.SetScale(1000)
+
+	if vp.Scale != 32.0 {
+		t.Fatalf("scale above range = %v, want 32", vp.Scale)
+	}
+
+	vp.SetScale(0.0001)
+
+	if vp.Scale != 0.01 {
+		t.Fatalf("scale below range = %v, want 0.01", vp.Scale)
+	}
+
+	assertFitMode(t, vp, viewport.FitNone)
+
+	p := vp.Placement()
+	if p.SrcW < 1 || p.SrcH < 1 || p.SrcX < 0 || p.SrcY < 0 ||
+		p.SrcX+p.SrcW > 2000 || p.SrcY+p.SrcH > 1200 {
+		t.Fatalf("invalid crop at minimum scale: %+v", p)
+	}
+}
+
+func TestSetScaleKeepsCenterInBounds(t *testing.T) {
+	vp := viewport.New(2000, 1200, 80, 30, 10, 20)
+	vp.SetNative()
+	vp.PanCells(1000, 1000)
+
+	vp.SetScale(0.5)
+
+	if vp.CenterX != 1200 || vp.CenterY != 600 {
+		t.Fatalf("center = (%v,%v), want (1200,600)", vp.CenterX, vp.CenterY)
+	}
+
+	p := vp.Placement()
+	if p.SrcX+p.SrcW != 2000 || p.SrcY != 0 || p.SrcH != 1200 {
+		t.Fatalf("crop left the image: %+v", p)
+	}
+}
+
+func TestSetScaleIgnoresInvalidValues(t *testing.T) {
+	for name, scale := range map[string]float64{
+		"zero":     0,
+		"negative": -1,
+		"nan":      math.NaN(),
+		"inf":      math.Inf(1),
+		"neg inf":  math.Inf(-1),
+	} {
+		t.Run(name, func(t *testing.T) {
+			vp := viewport.New(2000, 1200, 80, 30, 10, 20)
+			vp.SetNative()
+			vp.PanCells(-10, -5)
+
+			before := vp
+
+			vp.SetScale(scale)
+
+			if vp != before {
+				t.Fatalf("state changed by SetScale(%v): got %+v, want %+v", scale, vp, before)
+			}
+		})
+	}
+}
+
+func TestCenterRecentersWithoutChangingZoom(t *testing.T) {
+	vp := viewport.New(2000, 1200, 80, 30, 10, 20)
+	vp.SetScale(2.0)
+	vp.PanCells(-1000, -1000)
+
+	vp.Center()
+
+	if vp.CenterX != 1000 || vp.CenterY != 600 {
+		t.Fatalf("center = (%v,%v), want (1000,600)", vp.CenterX, vp.CenterY)
+	}
+
+	if vp.Scale != 2.0 {
+		t.Fatalf("scale = %v, want 2", vp.Scale)
+	}
+
+	assertFitMode(t, vp, viewport.FitNone)
+}
+
+func TestCenterKeepsAxisFitMode(t *testing.T) {
+	vp := viewport.New(800, 4000, 80, 30, 10, 20)
+	vp.FitWidth()
+	vp.PanCells(0, 20)
+
+	vp.Center()
+
+	assertFitMode(t, vp, viewport.FitWidth)
+
+	if vp.CenterY != 2000 {
+		t.Fatalf("centerY = %v, want 2000", vp.CenterY)
+	}
+}
+
+func TestPanToEdgeReachesEachEdge(t *testing.T) {
+	tests := map[string]struct {
+		dx, dy int
+		check  func(p viewport.Placement) bool
+	}{
+		"left":   {-1, 0, func(p viewport.Placement) bool { return p.SrcX == 0 }},
+		"right":  {1, 0, func(p viewport.Placement) bool { return p.SrcX == 2000-p.SrcW }},
+		"top":    {0, -1, func(p viewport.Placement) bool { return p.SrcY == 0 }},
+		"bottom": {0, 1, func(p viewport.Placement) bool { return p.SrcY == 1200-p.SrcH }},
+	}
+
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			vp := viewport.New(2000, 1200, 80, 30, 10, 20)
+			vp.SetScale(2.0)
+			vp.PanCells(-5, 3)
+
+			before := vp
+
+			vp.PanToEdge(tt.dx, tt.dy)
+
+			if p := vp.Placement(); !tt.check(p) {
+				t.Fatalf("edge %s not reached: %+v", name, p)
+			}
+
+			if vp.Scale != before.Scale {
+				t.Fatalf("scale = %v, want %v", vp.Scale, before.Scale)
+			}
+
+			assertFitMode(t, vp, viewport.FitNone)
+
+			if tt.dx == 0 && vp.CenterX != before.CenterX {
+				t.Fatalf("centerX = %v, want %v", vp.CenterX, before.CenterX)
+			}
+
+			if tt.dy == 0 && vp.CenterY != before.CenterY {
+				t.Fatalf("centerY = %v, want %v", vp.CenterY, before.CenterY)
+			}
+		})
+	}
+}
+
+func TestPanToEdgeCornerAndZeroDelta(t *testing.T) {
+	vp := viewport.New(2000, 1200, 80, 30, 10, 20)
+	vp.SetScale(2.0)
+
+	vp.PanToEdge(1, 1)
+
+	p := vp.Placement()
+	if p.SrcX+p.SrcW != 2000 || p.SrcY+p.SrcH != 1200 {
+		t.Fatalf("bottom-right corner not reached: %+v", p)
+	}
+
+	before := vp
+
+	vp.PanToEdge(0, 0)
+
+	if vp != before {
+		t.Fatalf("PanToEdge(0, 0) changed state: got %+v, want %+v", vp, before)
+	}
+}
+
+func TestPanToEdgeStaysCenteredWhenImageFits(t *testing.T) {
+	vp := viewport.New(100, 100, 80, 40, 10, 20)
+	vp.SetNative()
+
+	for _, d := range [][2]int{{-1, 0}, {1, 0}, {0, -1}, {0, 1}, {1, 1}} {
+		vp.PanToEdge(d[0], d[1])
+
+		if vp.CenterX != 50 || vp.CenterY != 50 {
+			t.Fatalf(
+				"PanToEdge(%d, %d) moved a fitting image to (%v,%v)",
+				d[0],
+				d[1],
+				vp.CenterX,
+				vp.CenterY,
+			)
+		}
+	}
+}
+
 func TestFitModeBadgeLabels(t *testing.T) {
 	for mode, want := range map[viewport.FitMode]string{
 		viewport.FitContain: "fit",
