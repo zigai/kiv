@@ -367,7 +367,8 @@ func (o *rootOptions) run(cmd *cobra.Command, args []string) error {
 func (o *rootOptions) writeDefaultConfig(cmd *cobra.Command) error {
 	path, err := config.Init(config.LoadOptions{Path: o.configPath, NoConfig: o.noConfig})
 	if err != nil {
-		return err
+		// config.Init names the failing step already.
+		return err //nolint:wrapcheck // wrapped at the config boundary
 	}
 
 	if _, err := fmt.Fprintln(cmd.OutOrStdout(), path); err != nil {
@@ -383,7 +384,8 @@ func (o *rootOptions) loadConfig(cmd *cobra.Command) error {
 		NoConfig: o.noConfig,
 	})
 	if err != nil {
-		return err
+		// config.Load names the failing step already.
+		return err //nolint:wrapcheck // wrapped at the config boundary
 	}
 
 	o.cfg = cfg

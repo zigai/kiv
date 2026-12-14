@@ -43,7 +43,7 @@ func asciiTag(id uint16, s string) tiffTag {
 	return tiffTag{id: id, kind: tiffASCII, count: uint32(len(s) + 1), value: append([]byte(s), 0)}
 }
 
-func shortTag(order binary.AppendByteOrder, id, v uint16) tiffTag {
+func shortTag(order binary.AppendByteOrder, id uint16, v uint16) tiffTag {
 	return tiffTag{id: id, kind: tiffShort, count: 1, value: order.AppendUint16(nil, v)}
 }
 
@@ -51,7 +51,7 @@ func longTag(order binary.AppendByteOrder, id uint16, v uint32) tiffTag {
 	return tiffTag{id: id, kind: tiffLong, count: 1, value: order.AppendUint32(nil, v)}
 }
 
-func rationalTag(order binary.AppendByteOrder, id uint16, num, den uint32) tiffTag {
+func rationalTag(order binary.AppendByteOrder, id uint16, num uint32, den uint32) tiffTag {
 	return tiffTag{
 		id: id, kind: tiffRational, count: 1,
 		value: order.AppendUint32(order.AppendUint32(nil, num), den),
@@ -210,14 +210,14 @@ func decodeFixture(t *testing.T, encoded string) []byte {
 }
 
 // markedImage is black with a white top-left pixel.
-func markedImage(w, h int) *image.Gray {
+func markedImage(w int, h int) *image.Gray {
 	img := image.NewGray(image.Rect(0, 0, w, h))
 	img.SetGray(0, 0, color.Gray{Y: 255})
 
 	return img
 }
 
-func requireMarker(t *testing.T, img image.Image, w, h int, marker image.Point) {
+func requireMarker(t *testing.T, img image.Image, w int, h int, marker image.Point) {
 	t.Helper()
 
 	if got := img.Bounds().Size(); got != image.Pt(w, h) {
@@ -226,9 +226,16 @@ func requireMarker(t *testing.T, img image.Image, w, h int, marker image.Point) 
 
 	for y := range h {
 		for x := range w {
-			lum := color.GrayModel.Convert(img.At(x, y)).(color.Gray).Y
-			if bright := lum > 128; bright != (image.Pt(x, y) == marker) {
-				t.Fatalf("pixel (%d,%d) luminance = %d, want marker only at %v", x, y, lum, marker)
+			gray, ok := color.GrayModel.Convert(img.At(x, y)).(color.Gray)
+			if !ok {
+				t.Fatalf("pixel (%d,%d) does not convert to gray", x, y)
+			}
+
+			if bright := gray.Y > 128; bright != (image.Pt(x, y) == marker) {
+				t.Fatalf(
+					"pixel (%d,%d) luminance = %d, want marker only at %v",
+					x, y, gray.Y, marker,
+				)
 			}
 		}
 	}
@@ -256,7 +263,7 @@ func renderPNG(t *testing.T, img *media.Image) []byte {
 	return data
 }
 
-func requireOriented(t *testing.T, path string, w, h int, marker image.Point) *media.Image {
+func requireOriented(t *testing.T, path string, w int, h int, marker image.Point) *media.Image {
 	t.Helper()
 
 	gotW, gotH, err := media.Dimensions(t.Context(), path)

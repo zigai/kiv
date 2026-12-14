@@ -141,7 +141,8 @@ func parseHexColor(text string) color.RGBA {
 				return black
 			}
 
-			channels[i] = uint8(n<<nibbleBits | n)
+			// A single hex digit is at most 15, so the duplicated nibble fits.
+			channels[i] = uint8(n<<nibbleBits | n) //nolint:gosec // G115: n is one hex digit.
 		}
 	case longHexLen:
 		for i := range channels {

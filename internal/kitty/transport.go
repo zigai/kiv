@@ -26,6 +26,14 @@ var (
 	ErrInvalidUpload  = errors.New("invalid image upload")
 )
 
+// PreparedShm holds the pixels of an image in an unnamed shared memory object
+// that nothing outside this process can see until [PreparedShm.Publish] names
+// it. Close it when it is not published.
+type PreparedShm struct {
+	file          *os.File
+	width, height int
+}
+
 // SupportsLocalTransport reports whether the environment allows the terminal to
 // share files and memory with this process. It does not query the terminal; use
 // [ProbeTerminal] to confirm before relying on [UploadFile] or
@@ -44,24 +52,6 @@ func SupportsLocalTransport(framing Framing) bool {
 	return runtime.GOOS != "linux" || shmDirWritable()
 }
 
-func probeLocalTransport(fd int) bool {
-	name, err := createShmProbe()
-	if err != nil {
-		return false
-	}
-
-	// Terminals without shared memory support leave the object behind.
-	defer func() { _ = os.Remove(shmPath(name)) }()
-
-	resp := queryTerminal(fd, localProbeQuery(name), FramingDirect)
-
-	return bytes.Contains(resp, []byte(localProbeOK))
-}
-
-func localProbeQuery(name string) string {
-	return fmt.Sprintf(localProbeFormat, base64.StdEncoding.EncodeToString([]byte(name)))
-}
-
 // UploadFile returns a sequence that makes the terminal read the PNG at absPath
 // itself (a=t, t=f) without displaying it yet.
 func UploadFile(id uint32, absPath string) string {
@@ -73,14 +63,6 @@ func UploadFile(id uint32, absPath string) string {
 		"\x1b_Ga=t,f=100,t=f,i=%d,q=2;%s\x1b\\",
 		id, base64.StdEncoding.EncodeToString([]byte(absPath)),
 	)
-}
-
-// PreparedShm holds the pixels of an image in an unnamed shared memory object
-// that nothing outside this process can see until [PreparedShm.Publish] names
-// it. Close it when it is not published.
-type PreparedShm struct {
-	file          *os.File
-	width, height int
 }
 
 // PrepareShmRGBA copies the pixels of img into a new unnamed shared memory
@@ -107,6 +89,7 @@ func PrepareShmRGBA(img image.Image) (*PreparedShm, error) {
 			writeStraightRGBA(dst, img)
 		})
 	}
+
 	if err != nil {
 		return nil, err
 	}
@@ -119,7 +102,7 @@ func PrepareShmRGBA(img image.Image) (*PreparedShm, error) {
 // the object's path. The terminal unlinks the object after reading it, so the
 // sequence must be written to the terminal exactly once. A PreparedShm can be
 // published only once.
-func (p *PreparedShm) Publish(id uint32) (seq string, path string, err error) {
+func (p *PreparedShm) Publish(id uint32) (string, string, error) {
 	if p == nil || p.file == nil {
 		return "", "", fmt.Errorf("%w: shared memory is closed", ErrInvalidUpload)
 	}
@@ -137,7 +120,7 @@ func (p *PreparedShm) Publish(id uint32) (seq string, path string, err error) {
 	// close error cannot lose them.
 	_ = p.Close()
 
-	seq = fmt.Sprintf(
+	seq := fmt.Sprintf(
 		"\x1b_Ga=t,f=32,s=%d,v=%d,t=s,i=%d,q=2;%s\x1b\\",
 		p.width, p.height, id, base64.StdEncoding.EncodeToString([]byte(name)),
 	)
@@ -160,6 +143,24 @@ func (p *PreparedShm) Close() error {
 	}
 
 	return nil
+}
+
+func probeLocalTransport(fd int) bool {
+	name, err := createShmProbe()
+	if err != nil {
+		return false
+	}
+
+	// Terminals without shared memory support leave the object behind.
+	defer func() { _ = os.Remove(shmPath(name)) }()
+
+	resp := queryTerminal(fd, localProbeQuery(name), FramingDirect)
+
+	return bytes.Contains(resp, []byte(localProbeOK))
+}
+
+func localProbeQuery(name string) string {
+	return fmt.Sprintf(localProbeFormat, base64.StdEncoding.EncodeToString([]byte(name)))
 }
 
 func shmPath(name string) string {

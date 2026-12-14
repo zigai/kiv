@@ -151,36 +151,27 @@ func DiscoverSiblings(
 
 // NaturalCompare compares strings treating embedded unsigned integers
 // numerically (case-insensitive for letters, tie-breaking by raw string).
-func NaturalCompare(a, b string) int {
+func NaturalCompare(a string, b string) int {
 	ai, bi := 0, 0
 	al, bl := len(a), len(b)
 
 	for ai < al && bi < bl {
 		ac, bc := a[ai], b[bi]
+
 		if isDigit(ac) && isDigit(bc) {
-			aStart, bStart := ai, bi
-			for ai < al && isDigit(a[ai]) {
-				ai++
-			}
+			var order int
 
-			for bi < bl && isDigit(b[bi]) {
-				bi++
-			}
+			ai, bi, order = compareDigitRuns(a, b, ai, bi)
 
-			if order := compareNumericRun(a[aStart:ai], b[bStart:bi]); order != 0 {
+			if order != 0 {
 				return order
 			}
 
 			continue
 		}
 
-		la, lb := toLowerASCII(ac), toLowerASCII(bc)
-		if la != lb {
-			if la < lb {
-				return -1
-			}
-
-			return 1
+		if order := compareFoldedASCII(ac, bc); order != 0 {
+			return order
 		}
 
 		ai++
@@ -200,6 +191,36 @@ func NaturalCompare(a, b string) int {
 
 func (o DiscoverOptions) ordersCombined() bool {
 	return o.Reverse || o.Sort != SortName
+}
+
+// compareDigitRuns compares the unsigned integer runs starting at ai and bi and
+// reports the offsets just past each run.
+func compareDigitRuns(a string, b string, ai int, bi int) (int, int, int) {
+	aEnd, bEnd := endOfDigits(a, ai), endOfDigits(b, bi)
+
+	return aEnd, bEnd, compareNumericRun(a[ai:aEnd], b[bi:bEnd])
+}
+
+func endOfDigits(s string, i int) int {
+	for i < len(s) && isDigit(s[i]) {
+		i++
+	}
+
+	return i
+}
+
+// compareFoldedASCII orders two bytes case-insensitively for letters.
+func compareFoldedASCII(ac byte, bc byte) int {
+	la, lb := toLowerASCII(ac), toLowerASCII(bc)
+
+	switch {
+	case la < lb:
+		return -1
+	case la > lb:
+		return 1
+	default:
+		return 0
+	}
 }
 
 func discoverSingle(ctx context.Context, raw string, opts DiscoverOptions) ([]string, int, error) {

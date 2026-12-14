@@ -200,7 +200,7 @@ func (p *inputParser) flush(buf []byte, emit func(tea.Msg)) {
 	switch len(buf) {
 	case 1:
 		emit(newKey(tea.KeyEscape, 0, ""))
-	case 2: //nolint:mnd // An escape and the byte after it.
+	case 2:
 		inner := newKey(tea.KeyEscape, 0, "")
 
 		if n, msg := decodeInput(buf[1:]); n == 1 {
@@ -343,7 +343,7 @@ func skipString(buf []byte) (int, tea.Msg) {
 				return i, nil
 			}
 
-			return i + 2, nil //nolint:mnd // ESC and backslash.
+			return i + 2, nil
 		}
 	}
 
@@ -355,7 +355,7 @@ func decodeSS3(buf []byte) (int, tea.Msg) {
 
 	mod := 0
 	for ; i < len(buf) && buf[i] >= '0' && buf[i] <= '9'; i++ {
-		mod = mod*10 + int(buf[i]-'0') //nolint:mnd // Decimal digits.
+		mod = mod*10 + int(buf[i]-'0')
 	}
 
 	if i == len(buf) {
@@ -542,7 +542,7 @@ func (s csiSequence) modifyOtherKeys() tea.Msg {
 	}
 
 	mod := tea.KeyMod(max(s.param(1, 0, 1)-1, 0))
-	code := s.char(2, 0, -1) //nolint:mnd // The key code is third.
+	code := s.char(2, 0, -1)
 
 	switch code {
 	case '\b', byteDel:
@@ -581,7 +581,7 @@ func (s csiSequence) kittyKey() tea.Msg {
 		k.ShiftedCode = shifted
 	}
 
-	if base := s.char(0, 2, 0); unicode.IsPrint(base) { //nolint:mnd // Third subparameter.
+	if base := s.char(0, 2, 0); unicode.IsPrint(base) {
 		k.BaseCode = base
 	}
 
@@ -598,7 +598,7 @@ func (s csiSequence) kittyKey() tea.Msg {
 }
 
 func (s csiSequence) kittyTextField() string {
-	if len(s.params) <= 2 { //nolint:mnd // The text field is third.
+	if len(s.params) <= 2 {
 		return ""
 	}
 
@@ -671,7 +671,7 @@ func (s csiSequence) sgrMouse() tea.Msg {
 
 	mouse, _, motion := decodeMouseButton(s.param(0, 0, 0))
 	mouse.X = s.param(1, 0, 1) - 1
-	mouse.Y = s.param(2, 0, 1) - 1 //nolint:mnd // The row is third.
+	mouse.Y = s.param(2, 0, 1) - 1
 
 	return mouseMessage(mouse, motion, s.final == 'm')
 }

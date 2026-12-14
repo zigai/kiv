@@ -17,24 +17,6 @@ const (
 	flagColumnGap    = 2
 )
 
-type metavarValue struct {
-	pflag.Value
-
-	name string
-}
-
-func (m metavarValue) Type() string { return m.name }
-
-type flagGroup struct {
-	title string
-	names []string
-}
-
-type flagRow struct {
-	label string
-	desc  string
-}
-
 var rootFlagGroups = []flagGroup{
 	{
 		title: "Viewer",
@@ -56,10 +38,28 @@ var rootFlagGroups = []flagGroup{
 	},
 }
 
+type metavarValue struct {
+	pflag.Value
+
+	name string
+}
+
+type flagGroup struct {
+	title string
+	names []string
+}
+
+type flagRow struct {
+	label string
+	desc  string
+}
+
+func (m metavarValue) Type() string { return m.name }
+
 func setMetavar(flags *pflag.FlagSet, name string, metavar string) {
 	flag := flags.Lookup(name)
 	if flag == nil {
-		panic(fmt.Sprintf("unknown flag --%s", name))
+		panic("unknown flag --" + name)
 	}
 
 	flag.Value = metavarValue{Value: flag.Value, name: metavar}
@@ -72,18 +72,24 @@ func renderRootUsage(cmd *cobra.Command) error {
 		return fmt.Errorf("write usage header: %w", err)
 	}
 
-	flags := cmd.Flags()
+	sections, maxLabel := collectFlagRows(cmd)
+	gutter := maxLabel + flagColumnGap
+	descWidth := max(minDescWidth, helpWidth()-gutter)
+
+	return writeFlagSections(out, sections, gutter, descWidth)
+}
+
+// collectFlagRows resolves every grouped flag to its help row and reports the
+// width of the widest label.
+func collectFlagRows(cmd *cobra.Command) ([][]flagRow, int) {
 	sections := make([][]flagRow, len(rootFlagGroups))
 	maxLabel := 0
 
 	for i, group := range rootFlagGroups {
 		rows := make([]flagRow, 0, len(group.names))
-		for _, name := range group.names {
-			flag := flags.Lookup(name)
-			if flag == nil {
-				flag = cmd.PersistentFlags().Lookup(name)
-			}
 
+		for _, name := range group.names {
+			flag := lookupFlag(cmd, name)
 			if flag == nil || flag.Hidden {
 				continue
 			}
@@ -96,9 +102,18 @@ func renderRootUsage(cmd *cobra.Command) error {
 		sections[i] = rows
 	}
 
-	gutter := maxLabel + flagColumnGap
-	descWidth := max(minDescWidth, helpWidth()-gutter)
+	return sections, maxLabel
+}
 
+func lookupFlag(cmd *cobra.Command, name string) *pflag.Flag {
+	if flag := cmd.Flags().Lookup(name); flag != nil {
+		return flag
+	}
+
+	return cmd.PersistentFlags().Lookup(name)
+}
+
+func writeFlagSections(out io.Writer, sections [][]flagRow, gutter int, descWidth int) error {
 	for i, group := range rootFlagGroups {
 		if len(sections[i]) == 0 {
 			continue

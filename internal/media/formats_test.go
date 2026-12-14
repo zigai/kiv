@@ -49,7 +49,7 @@ func buildICO(images ...icoImage) []byte {
 	return out
 }
 
-func buildDIB(w, h, bpp int, body []byte) []byte {
+func buildDIB(w int, h int, bpp int, body []byte) []byte {
 	order := binary.LittleEndian
 	out := order.AppendUint32(nil, 40)
 	out = order.AppendUint32(out, uint32(w))
@@ -328,7 +328,11 @@ func TestLoadAVIF(t *testing.T) {
 		t.Fatalf("got %s %dx%d, want AVIF 16x8", img.Format, img.Width, img.Height)
 	}
 
-	got := color.NRGBAModel.Convert(img.SourceImage.At(8, 4)).(color.NRGBA)
+	got, ok := color.NRGBAModel.Convert(img.SourceImage.At(8, 4)).(color.NRGBA)
+	if !ok {
+		t.Fatalf("center pixel has type %T", img.SourceImage.At(8, 4))
+	}
+
 	if got.R < 240 || got.G > 15 || got.B > 15 {
 		t.Fatalf("center pixel = %v, want red", got)
 	}

@@ -50,6 +50,11 @@ const (
 	jpegRST0         = 0xd0
 
 	jpegSegmentHeaderSize = 4
+	// jpegMarkerSize is the prefix byte plus the marker byte of a JPEG segment.
+	jpegMarkerSize = 2
+
+	// riffChunkAlignment is the even byte boundary RIFF chunks are padded to.
+	riffChunkAlignment = 2
 
 	pngChunkHeaderSize = 8
 	pngChunkCRCSize    = 4
@@ -304,7 +309,7 @@ func exifFinder(head []byte) func(*io.SectionReader) ([]byte, error) {
 func jpegEXIF(r *io.SectionReader) ([]byte, error) {
 	header := make([]byte, jpegSegmentHeaderSize)
 
-	for offset := int64(2); r.Size()-offset >= jpegSegmentHeaderSize; {
+	for offset := int64(jpegMarkerSize); r.Size()-offset >= jpegSegmentHeaderSize; {
 		if err := readInto(r, header, offset); err != nil {
 			return nil, err
 		}
@@ -340,7 +345,7 @@ func jpegEXIF(r *io.SectionReader) ([]byte, error) {
 			}
 		}
 
-		offset += 2 + size
+		offset += jpegMarkerSize + size
 	}
 
 	return nil, nil
@@ -394,7 +399,7 @@ func webpEXIF(r *io.SectionReader) ([]byte, error) {
 			return readRange(r, offset, size)
 		}
 
-		offset += size + size%2
+		offset += size + size%riffChunkAlignment
 	}
 
 	return nil, nil

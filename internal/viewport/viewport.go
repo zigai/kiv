@@ -9,10 +9,17 @@ const (
 	minAbsScale  = 0.01
 
 	fitTolerancePx = 0.5
-)
 
-// FitMode selects how the scale follows the canvas size.
-type FitMode int
+	// halfDivisor turns a full extent into the distance from its center to its
+	// edge, the symmetric coordinate every center here is expressed in.
+	halfDivisor = 2.0
+
+	// cellCenterOffset is the distance in cells from a cell origin to its center.
+	cellCenterOffset = 0.5
+
+	// percentPerScale turns a scale factor into its native-pixel percentage.
+	percentPerScale = 100.0
+)
 
 const (
 	FitContain FitMode = iota // default: fit entire image within the canvas
@@ -21,21 +28,8 @@ const (
 	FitNone                   // manual zoom or 1:1 native
 )
 
-// String returns the short footer badge label, empty for FitNone.
-func (m FitMode) String() string {
-	switch m {
-	case FitContain:
-		return "fit"
-	case FitWidth:
-		return "fit-w"
-	case FitHeight:
-		return "fit-h"
-	case FitNone:
-		return ""
-	}
-
-	return ""
-}
+// FitMode selects how the scale follows the canvas size.
+type FitMode int
 
 // Placement describes the destination cell box and source pixel crop rectangle
 // for a Kitty graphics a=p command.
@@ -64,7 +58,31 @@ type State struct {
 	FitMode    FitMode
 }
 
-func New(imageW, imageH, canvasCols, canvasRows, cellW, cellH int) State {
+// viewGeometry holds the scaled image extent and canvas extent in display pixels.
+type viewGeometry struct {
+	dispW   float64
+	dispH   float64
+	canvasW float64
+	canvasH float64
+}
+
+// String returns the short footer badge label, empty for FitNone.
+func (m FitMode) String() string {
+	switch m {
+	case FitContain:
+		return "fit"
+	case FitWidth:
+		return "fit-w"
+	case FitHeight:
+		return "fit-h"
+	case FitNone:
+		return ""
+	}
+
+	return ""
+}
+
+func New(imageW int, imageH int, canvasCols int, canvasRows int, cellW int, cellH int) State {
 	if cellW <= 0 {
 		cellW = defaultCellW
 	}
@@ -80,13 +98,17 @@ func New(imageW, imageH, canvasCols, canvasRows, cellW, cellH int) State {
 		CanvasRows: canvasRows,
 		CellW:      cellW,
 		CellH:      cellH,
+		Scale:      fitScale(imageW, imageH, canvasCols, canvasRows, cellW, cellH),
+		CenterX:    float64(imageW) / halfDivisor,
+		CenterY:    float64(imageH) / halfDivisor,
+		FitMode:    FitContain,
 	}
-	s.Fit()
+	s.Clamp()
 
 	return s
 }
 
-func (s *State) Resize(canvasCols, canvasRows, cellW, cellH int) {
+func (s *State) Resize(canvasCols int, canvasRows int, cellW int, cellH int) {
 	s.CanvasCols = canvasCols
 	s.CanvasRows = canvasRows
 
@@ -114,14 +136,7 @@ func (s *State) Resize(canvasCols, canvasRows, cellW, cellH int) {
 }
 
 func (s *State) FitScale() float64 {
-	if s.ImageW <= 0 || s.ImageH <= 0 || s.CanvasCols <= 0 || s.CanvasRows <= 0 {
-		return 1.0
-	}
-
-	canvasPxW := float64(s.CanvasCols * s.CellW)
-	canvasPxH := float64(s.CanvasRows * s.CellH)
-
-	return math.Min(canvasPxW/float64(s.ImageW), canvasPxH/float64(s.ImageH))
+	return fitScale(s.ImageW, s.ImageH, s.CanvasCols, s.CanvasRows, s.CellW, s.CellH)
 }
 
 // FitWidthScale returns the scale at which the image width fills the canvas.
@@ -136,8 +151,8 @@ func (s *State) FitHeightScale() float64 {
 
 func (s *State) Fit() {
 	s.Scale = s.FitScale()
-	s.CenterX = float64(s.ImageW) / 2.0
-	s.CenterY = float64(s.ImageH) / 2.0
+	s.CenterX = float64(s.ImageW) / halfDivisor
+	s.CenterY = float64(s.ImageH) / halfDivisor
 	s.FitMode = FitContain
 	s.Clamp()
 }
@@ -145,7 +160,7 @@ func (s *State) Fit() {
 // FitWidth fills the canvas width and starts at the top of the image.
 func (s *State) FitWidth() {
 	s.Scale = s.FitWidthScale()
-	s.CenterX = float64(s.ImageW) / 2.0
+	s.CenterX = float64(s.ImageW) / halfDivisor
 	s.CenterY = 0
 	s.FitMode = FitWidth
 	s.Clamp()
@@ -155,7 +170,7 @@ func (s *State) FitWidth() {
 func (s *State) FitHeight() {
 	s.Scale = s.FitHeightScale()
 	s.CenterX = 0
-	s.CenterY = float64(s.ImageH) / 2.0
+	s.CenterY = float64(s.ImageH) / halfDivisor
 	s.FitMode = FitHeight
 	s.Clamp()
 }
@@ -168,47 +183,27 @@ func (s *State) SetNative() {
 
 // ZoomBy multiplies scale by factor while pinning the source pixel under
 // (cursorCol, cursorRow) in canvas cell coordinates.
-func (s *State) ZoomBy(factor float64, cursorCol, cursorRow int) {
-	if factor <= 0 || s.ImageW <= 0 || s.ImageH <= 0 || s.CanvasCols <= 0 || s.CanvasRows <= 0 {
+func (s *State) ZoomBy(factor float64, cursorCol int, cursorRow int) {
+	if !s.zoomable(factor) {
 		return
 	}
 
-	oldScale := s.Scale
-	if oldScale <= 0 {
-		oldScale = s.FitScale()
-	}
-
+	oldScale := s.zoomBaseScale()
 	fit := s.FitScale()
-	minScale := fit
-	if fit > 1.0 {
-		minScale = 0.1
-	}
-	if minScale < minAbsScale {
-		minScale = minAbsScale
-	}
 
-	newScale := oldScale * factor
-
-	if factor < 1.0 && (fit <= 1.0 || oldScale > fit) && newScale <= fit*1.01 {
+	if s.snapsToFit(factor, oldScale, fit) {
 		s.Fit()
 
 		return
 	}
 
-	if newScale < minScale {
-		newScale = minScale
-	}
-
-	if newScale > maxScale {
-		newScale = maxScale
-	}
-
+	newScale := clampScale(oldScale*factor, s.minScale(fit))
 	canvasPxW := float64(s.CanvasCols * s.CellW)
 	canvasPxH := float64(s.CanvasRows * s.CellH)
 
 	// Offset of cursor from canvas center in display pixels.
-	dxDisp := (float64(cursorCol)+0.5)*float64(s.CellW) - canvasPxW/2.0
-	dyDisp := (float64(cursorRow)+0.5)*float64(s.CellH) - canvasPxH/2.0
+	dxDisp := (float64(cursorCol)+cellCenterOffset)*float64(s.CellW) - canvasPxW/halfDivisor
+	dyDisp := (float64(cursorRow)+cellCenterOffset)*float64(s.CellH) - canvasPxH/halfDivisor
 
 	// Source pixel under cursor before zoom.
 	anchorX := s.CenterX + dxDisp/oldScale
@@ -228,12 +223,12 @@ func (s *State) ZoomBy(factor float64, cursorCol, cursorRow int) {
 }
 
 func (s *State) ZoomCenter(factor float64) {
-	s.ZoomBy(factor, s.CanvasCols/2, s.CanvasRows/2)
+	s.ZoomBy(factor, s.CanvasCols/halfDivisor, s.CanvasRows/halfDivisor)
 }
 
 // PanCells shifts the viewport by (dCols, dRows) in terminal cells. Positive
 // values move the camera right/down across the image.
-func (s *State) PanCells(dCols, dRows float64) {
+func (s *State) PanCells(dCols float64, dRows float64) {
 	if s.Scale <= 0 {
 		return
 	}
@@ -258,7 +253,7 @@ func (s *State) CanPan() bool {
 
 // ZoomPercent returns the zoom percentage relative to native 1:1 pixels.
 func (s *State) ZoomPercent() int {
-	return int(math.Round(s.Scale * 100.0))
+	return int(math.Round(s.Scale * percentPerScale))
 }
 
 // SyncFrom copies fit mode, normalized pan center, and relative zoom from another
@@ -305,31 +300,8 @@ func (s *State) Clamp() {
 	visibleW := float64(s.CanvasCols*s.CellW) / s.Scale
 	visibleH := float64(s.CanvasRows*s.CellH) / s.Scale
 
-	if visibleW >= float64(s.ImageW) {
-		s.CenterX = float64(s.ImageW) / 2.0
-	} else {
-		halfW := visibleW / 2.0
-		if s.CenterX < halfW {
-			s.CenterX = halfW
-		}
-
-		if s.CenterX > float64(s.ImageW)-halfW {
-			s.CenterX = float64(s.ImageW) - halfW
-		}
-	}
-
-	if visibleH >= float64(s.ImageH) {
-		s.CenterY = float64(s.ImageH) / 2.0
-	} else {
-		halfH := visibleH / 2.0
-		if s.CenterY < halfH {
-			s.CenterY = halfH
-		}
-
-		if s.CenterY > float64(s.ImageH)-halfH {
-			s.CenterY = float64(s.ImageH) - halfH
-		}
-	}
+	s.CenterX = clampCenter(s.CenterX, visibleW, float64(s.ImageW))
+	s.CenterY = clampCenter(s.CenterY, visibleH, float64(s.ImageH))
 }
 
 // Placement computes the destination cell box and source pixel crop rectangle.
@@ -337,81 +309,23 @@ func (s *State) Clamp() {
 // both direct Kitty terminals and tmux's GPU-crop fast path render without
 // padding or distortion.
 func (s *State) Placement() Placement {
-	if s.ImageW <= 0 || s.ImageH <= 0 || s.CanvasCols <= 0 || s.CanvasRows <= 0 || s.Scale <= 0 {
+	if !s.placeable() {
 		return Placement{}
 	}
 
-	dispW := float64(s.ImageW) * s.Scale
-	dispH := float64(s.ImageH) * s.Scale
-	canvasPxW := float64(s.CanvasCols * s.CellW)
-	canvasPxH := float64(s.CanvasRows * s.CellH)
+	g := s.geometry()
 
-	var dstCols, dstRows int
-	if dispW >= canvasPxW {
-		dstCols = s.CanvasCols
-	} else {
-		dstCols = max(1, min(s.CanvasCols, int(math.Round(dispW/float64(s.CellW)))))
-	}
-
-	if dispH >= canvasPxH {
-		dstRows = s.CanvasRows
-	} else {
-		dstRows = max(1, min(s.CanvasRows, int(math.Round(dispH/float64(s.CellH)))))
-	}
-
-	fillsWidth := s.FitMode == FitWidth && dispW >= canvasPxW-fitTolerancePx
-	fillsHeight := s.FitMode == FitHeight && dispH >= canvasPxH-fitTolerancePx
-
-	// Preserve source aspect ratio when fitting inside the canvas so the
-	// destination cell box fills cleanly without horizontal/vertical padding.
-	// Axis fit modes skip this because it could shrink the axis they must fill.
-	if !fillsWidth && !fillsHeight && dispW <= canvasPxW+fitTolerancePx &&
-		dispH <= canvasPxH+fitTolerancePx {
-		aspect := float64(s.ImageW) / float64(s.ImageH)
-		boxW := float64(dstCols * s.CellW)
-		boxH := float64(dstRows * s.CellH)
-
-		if boxW/boxH > aspect {
-			dstCols = max(1, min(s.CanvasCols, int(math.Round((boxH*aspect)/float64(s.CellW)))))
-		} else {
-			dstRows = max(1, min(s.CanvasRows, int(math.Round((boxW/aspect)/float64(s.CellH)))))
-		}
-	}
-
-	dstCol := (s.CanvasCols - dstCols) / 2
-	dstRow := (s.CanvasRows - dstRows) / 2
-
-	// Source crop covers the visible portion of the image matching the
-	// destination cell box pixel area at current scale.
-	var srcW, srcH int
-	if dispW <= canvasPxW+fitTolerancePx && dispH <= canvasPxH+fitTolerancePx {
-		srcW = s.ImageW
-		srcH = s.ImageH
-	} else {
-		boxW := float64(dstCols * s.CellW)
-		boxH := float64(dstRows * s.CellH)
-		srcW = clampInt(int(math.Round(boxW/s.Scale)), 1, s.ImageW)
-		srcH = clampInt(int(math.Round(boxH/s.Scale)), 1, s.ImageH)
-
-		// When one axis is uncropped (full image visible), match the cropped
-		// axis to the destination cell box aspect ratio to avoid letterboxing.
-		if srcH == s.ImageH && srcW < s.ImageW {
-			srcW = clampInt(int(math.Round(float64(srcH)*boxW/boxH)), 1, s.ImageW)
-		} else if srcW == s.ImageW && srcH < s.ImageH {
-			srcH = clampInt(int(math.Round(float64(srcW)*boxH/boxW)), 1, s.ImageH)
-		}
-	}
-
-	srcX := clampInt(int(math.Round(s.CenterX-float64(srcW)/2.0)), 0, s.ImageW-srcW)
-	srcY := clampInt(int(math.Round(s.CenterY-float64(srcH)/2.0)), 0, s.ImageH-srcH)
+	dstCols, dstRows := s.fitCellBox(g, axisCellCount(g.dispW, float64(s.CellW), s.CanvasCols),
+		axisCellCount(g.dispH, float64(s.CellH), s.CanvasRows))
+	srcW, srcH := s.sourceCrop(g, dstCols, dstRows)
 
 	return Placement{
-		DstCol:  dstCol,
-		DstRow:  dstRow,
+		DstCol:  (s.CanvasCols - dstCols) / halfDivisor,
+		DstRow:  (s.CanvasRows - dstRows) / halfDivisor,
 		DstCols: dstCols,
 		DstRows: dstRows,
-		SrcX:    srcX,
-		SrcY:    srcY,
+		SrcX:    clampInt(int(math.Round(s.CenterX-float64(srcW)/halfDivisor)), 0, s.ImageW-srcW),
+		SrcY:    clampInt(int(math.Round(s.CenterY-float64(srcH)/halfDivisor)), 0, s.ImageH-srcH),
 		SrcW:    srcW,
 		SrcH:    srcH,
 	}
@@ -432,7 +346,122 @@ func (s *State) relativeScale(other State) float64 {
 	return other.Scale
 }
 
-func axisFitScale(canvasPx, imagePx int) float64 {
+func (s *State) zoomable(factor float64) bool {
+	return factor > 0 && s.ImageW > 0 && s.ImageH > 0 && s.CanvasCols > 0 && s.CanvasRows > 0
+}
+
+func (s *State) zoomBaseScale() float64 {
+	if s.Scale <= 0 {
+		return s.FitScale()
+	}
+
+	return s.Scale
+}
+
+// snapsToFit reports whether zooming out reaches the fit scale, where the
+// viewport snaps back to contain mode instead of an arbitrary smaller scale.
+func (s *State) snapsToFit(factor float64, oldScale float64, fit float64) bool {
+	if factor >= 1.0 {
+		return false
+	}
+
+	if fit > 1.0 && oldScale <= fit {
+		return false
+	}
+
+	return oldScale*factor <= fit*1.01
+}
+
+// minScale is the smallest scale zooming out may reach: the fit scale for
+// images that fit the canvas, and a fixed floor for images zoomed in past it.
+func (s *State) minScale(fit float64) float64 {
+	minScale := fit
+	if fit > 1.0 {
+		minScale = 0.1
+	}
+
+	return math.Max(minScale, minAbsScale)
+}
+
+func (s *State) placeable() bool {
+	return s.ImageW > 0 && s.ImageH > 0 && s.CanvasCols > 0 && s.CanvasRows > 0 && s.Scale > 0
+}
+
+func (s *State) geometry() viewGeometry {
+	return viewGeometry{
+		dispW:   float64(s.ImageW) * s.Scale,
+		dispH:   float64(s.ImageH) * s.Scale,
+		canvasW: float64(s.CanvasCols * s.CellW),
+		canvasH: float64(s.CanvasRows * s.CellH),
+	}
+}
+
+// fitCellBox narrows the destination cell box to the source aspect ratio when
+// the image fits inside the canvas, so the box fills without padding. Axis fit
+// modes skip this because it could shrink the axis they must fill.
+func (s *State) fitCellBox(g viewGeometry, dstCols int, dstRows int) (int, int) {
+	fillsWidth := s.FitMode == FitWidth && g.dispW >= g.canvasW-fitTolerancePx
+	fillsHeight := s.FitMode == FitHeight && g.dispH >= g.canvasH-fitTolerancePx
+
+	if fillsWidth || fillsHeight ||
+		g.dispW > g.canvasW+fitTolerancePx || g.dispH > g.canvasH+fitTolerancePx {
+		return dstCols, dstRows
+	}
+
+	aspect := float64(s.ImageW) / float64(s.ImageH)
+	boxW := float64(dstCols * s.CellW)
+	boxH := float64(dstRows * s.CellH)
+
+	if boxW/boxH > aspect {
+		return clampInt(int(math.Round((boxH*aspect)/float64(s.CellW))), 1, s.CanvasCols), dstRows
+	}
+
+	return dstCols, clampInt(int(math.Round((boxW/aspect)/float64(s.CellH))), 1, s.CanvasRows)
+}
+
+// sourceCrop returns the source pixel rectangle covered by the destination cell
+// box at the current scale, or the whole image when it fits.
+func (s *State) sourceCrop(g viewGeometry, dstCols int, dstRows int) (int, int) {
+	if g.dispW <= g.canvasW+fitTolerancePx && g.dispH <= g.canvasH+fitTolerancePx {
+		return s.ImageW, s.ImageH
+	}
+
+	boxW := float64(dstCols * s.CellW)
+	boxH := float64(dstRows * s.CellH)
+	srcW := clampInt(int(math.Round(boxW/s.Scale)), 1, s.ImageW)
+	srcH := clampInt(int(math.Round(boxH/s.Scale)), 1, s.ImageH)
+
+	// When one axis is uncropped (full image visible), match the cropped axis
+	// to the destination cell box aspect ratio to avoid letterboxing.
+	switch {
+	case srcH == s.ImageH && srcW < s.ImageW:
+		srcW = clampInt(int(math.Round(float64(srcH)*boxW/boxH)), 1, s.ImageW)
+	case srcW == s.ImageW && srcH < s.ImageH:
+		srcH = clampInt(int(math.Round(float64(srcW)*boxH/boxW)), 1, s.ImageH)
+	}
+
+	return srcW, srcH
+}
+
+func fitScale(
+	imageW int,
+	imageH int,
+	canvasCols int,
+	canvasRows int,
+	cellW int,
+	cellH int,
+) float64 {
+	if imageW <= 0 || imageH <= 0 || canvasCols <= 0 || canvasRows <= 0 {
+		return 1.0
+	}
+
+	canvasPxW := float64(canvasCols * cellW)
+	canvasPxH := float64(canvasRows * cellH)
+
+	return math.Min(canvasPxW/float64(imageW), canvasPxH/float64(imageH))
+}
+
+func axisFitScale(canvasPx int, imagePx int) float64 {
 	if canvasPx <= 0 || imagePx <= 0 {
 		return 1.0
 	}
@@ -440,7 +469,31 @@ func axisFitScale(canvasPx, imagePx int) float64 {
 	return float64(canvasPx) / float64(imagePx)
 }
 
-func clampInt(v, lo, hi int) int {
+// axisCellCount is the number of cells the scaled image covers on one axis,
+// capped at the canvas cell count.
+func axisCellCount(dispPx float64, cellPx float64, canvasCells int) int {
+	if dispPx >= cellPx*float64(canvasCells) {
+		return canvasCells
+	}
+
+	return clampInt(int(math.Round(dispPx/cellPx)), 1, canvasCells)
+}
+
+func clampScale(scale float64, minScale float64) float64 {
+	return math.Min(math.Max(scale, minScale), maxScale)
+}
+
+func clampCenter(center float64, visible float64, image float64) float64 {
+	if visible >= image {
+		return image / halfDivisor
+	}
+
+	half := visible / halfDivisor
+
+	return math.Min(math.Max(center, half), image-half)
+}
+
+func clampInt(v int, lo int, hi int) int {
 	if v < lo {
 		return lo
 	}

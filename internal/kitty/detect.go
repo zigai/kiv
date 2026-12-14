@@ -34,6 +34,13 @@ var (
 
 type Protocol int
 
+// TerminalCaps describes how kiv can draw on a terminal. Protocol is never
+// [ProtocolAuto].
+type TerminalCaps struct {
+	Protocol       Protocol
+	LocalTransport bool
+}
+
 func (p Protocol) String() string {
 	switch p {
 	case ProtocolAuto:
@@ -55,13 +62,6 @@ func ParseProtocol(s string) (Protocol, error) {
 	}
 
 	return ProtocolAuto, fmt.Errorf("%w %q (want auto, kitty, or halfblock)", ErrUnknownProtocol, s)
-}
-
-// TerminalCaps describes how kiv can draw on a terminal. Protocol is never
-// [ProtocolAuto].
-type TerminalCaps struct {
-	Protocol       Protocol
-	LocalTransport bool
 }
 
 // ProbeTerminal resolves requested into the protocol to use on the terminal on

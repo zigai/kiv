@@ -114,6 +114,7 @@ func (v *viewer) helpColumns() [][]helpSection {
 
 func joinKeys(keys []string) string {
 	var clean []string
+
 	for _, raw := range keys {
 		if key := strings.TrimSpace(raw); key != "" {
 			clean = append(clean, key)

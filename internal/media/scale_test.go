@@ -1,6 +1,7 @@
 package media
 
 import (
+	"fmt"
 	"image"
 	"image/color"
 	"math"
@@ -32,7 +33,11 @@ func areaAverage(src image.Image, dst image.Point, at image.Point) color.NRGBA {
 		for x := int(float64(at.X) * scaleX); x < min(int(float64(at.X+1)*scaleX)+1, bounds.Dx()); x++ {
 			weight := overlap(x, at.X, scaleX) * overlap(y, at.Y, scaleY)
 
-			px := color.NRGBAModel.Convert(src.At(bounds.Min.X+x, bounds.Min.Y+y)).(color.NRGBA)
+			px, ok := color.NRGBAModel.Convert(src.At(bounds.Min.X+x, bounds.Min.Y+y)).(color.NRGBA)
+			if !ok {
+				panic(fmt.Sprintf("pixel (%d,%d) does not convert to NRGBA", x, y))
+			}
+
 			if ycc, ok := src.(*image.YCbCr); ok {
 				c := ycc.YCbCrAt(bounds.Min.X+x, bounds.Min.Y+y)
 				px.R, px.G, px.B = color.YCbCrToRGB(c.Y, c.Cb, c.Cr)
@@ -62,7 +67,11 @@ func areaAverage(src image.Image, dst image.Point, at image.Point) color.NRGBA {
 func requireClose(t *testing.T, at image.Point, got color.Color, want color.NRGBA, tolerance int) {
 	t.Helper()
 
-	px := color.NRGBAModel.Convert(got).(color.NRGBA)
+	px, ok := color.NRGBAModel.Convert(got).(color.NRGBA)
+	if !ok {
+		t.Fatalf("pixel %v has type %T", at, got)
+	}
+
 	for _, pair := range [][2]uint8{{px.R, want.R}, {px.G, want.G}, {px.B, want.B}, {px.A, want.A}} {
 		if diff := int(pair[0]) - int(pair[1]); diff < -tolerance || diff > tolerance {
 			t.Fatalf("pixel %v = %v, want %v", at, px, want)
@@ -249,7 +258,16 @@ func TestDownscaleThumbnailHandlesOtherImageTypes(t *testing.T) {
 		}
 	}
 
-	left, right := testPalette[0].(color.NRGBA), testPalette[1].(color.NRGBA)
+	left, ok := testPalette[0].(color.NRGBA)
+	if !ok {
+		t.Fatalf("palette entry 0 has type %T", testPalette[0])
+	}
+
+	right, ok := testPalette[1].(color.NRGBA)
+	if !ok {
+		t.Fatalf("palette entry 1 has type %T", testPalette[1])
+	}
+
 	tests := map[string]struct {
 		src         image.Image
 		left, right color.NRGBA

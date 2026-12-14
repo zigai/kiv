@@ -132,6 +132,7 @@ func (v *viewer) placeSequence() string {
 	}
 
 	strips := []viewport.Placement{p}
+
 	if v.overlay == overlayInfo {
 		_, cardRect := v.infoCard(v.canvasCols(), v.canvasRows())
 		inset := v.canvasInset()
@@ -140,18 +141,20 @@ func (v *viewer) placeSequence() string {
 
 	var seq strings.Builder
 
-	placed := 0
+	var placed uint32
+
 	for _, strip := range strips {
-		part := kitty.Place(v.activeID, placementID+uint32(placed), strip, v.framing)
+		part := kitty.Place(v.activeID, placementID+placed, strip, v.framing)
 		if part == "" {
 			continue
 		}
 
 		seq.WriteString(part)
+
 		placed++
 	}
 
-	for pid := placementID + uint32(placed); pid < placementID+uint32(v.placedCount); pid++ {
+	for pid := placementID + placed; pid < placementID+v.placedCount; pid++ {
 		seq.WriteString(kitty.DeletePlacement(v.activeID, pid, v.framing))
 	}
 
@@ -162,6 +165,7 @@ func (v *viewer) placeSequence() string {
 
 func splitPlacement(p viewport.Placement, hole image.Rectangle) []viewport.Placement {
 	dst := image.Rect(p.DstCol, p.DstRow, p.DstCol+p.DstCols, p.DstRow+p.DstRows)
+
 	cut := dst.Intersect(hole)
 	if cut.Empty() {
 		return []viewport.Placement{p}
@@ -192,6 +196,7 @@ func cropPlacement(p viewport.Placement, dst image.Rectangle) (viewport.Placemen
 	x0 := p.SrcX + (dst.Min.X-p.DstCol)*p.SrcW/p.DstCols
 	x1 := p.SrcX + (dst.Max.X-p.DstCol)*p.SrcW/p.DstCols
 	y0 := p.SrcY + (dst.Min.Y-p.DstRow)*p.SrcH/p.DstRows
+
 	y1 := p.SrcY + (dst.Max.Y-p.DstRow)*p.SrcH/p.DstRows
 	if x1 <= x0 || y1 <= y0 {
 		return viewport.Placement{}, false
@@ -241,8 +246,8 @@ func (v *viewer) offsetPlacement() viewport.Placement {
 	return p
 }
 
-func (v *viewer) deletePlacements(id uint32, count int) string {
-	if id == 0 || count <= 0 {
+func (v *viewer) deletePlacements(id uint32, count uint32) string {
+	if id == 0 || count == 0 {
 		return ""
 	}
 
@@ -252,7 +257,7 @@ func (v *viewer) deletePlacements(id uint32, count int) string {
 
 	var seq strings.Builder
 
-	for pid := placementID; pid < placementID+uint32(count); pid++ {
+	for pid := placementID; pid < placementID+count; pid++ {
 		seq.WriteString(kitty.DeletePlacement(id, pid, v.framing))
 	}
 

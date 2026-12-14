@@ -20,7 +20,7 @@ const (
 	chromaPair = 2
 	chromaQuad = 4
 
-	// Fixed-point terms of color.YCbCrToRGB.
+	// Fixed-point terms of [color.YCbCrToRGB].
 	lumaScale    = 0x10101
 	chromaCenter = 128
 	redCr        = 91881

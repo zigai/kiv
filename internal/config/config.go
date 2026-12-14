@@ -27,6 +27,10 @@ const (
 	maxANSIColor       = 255
 	shortHexLen        = 3
 	longHexLen         = 6
+
+	// configDirPerm keeps the config directory traversable so other tools can
+	// reach the file while the file itself keeps its own mode.
+	configDirPerm = 0o755
 )
 
 var (
@@ -329,6 +333,32 @@ func (c *Config) ValidateWith(meta *strata.Metadata) error {
 	return errors.Join(errs...)
 }
 
+func Load(opts LoadOptions) (Config, error) {
+	cfg, err := strata.Load[Config](strataOptions(opts)...)
+	if err != nil {
+		return Config{}, fmt.Errorf("load config: %w", err)
+	}
+
+	return cfg, nil
+}
+
+func Init(opts LoadOptions) (string, error) {
+	path, err := strata.EditPath(strataOptions(opts)...)
+	if err != nil {
+		return "", fmt.Errorf("resolve config path: %w", err)
+	}
+
+	if err := os.MkdirAll(filepath.Dir(path), configDirPerm); err != nil {
+		return "", fmt.Errorf("create config directory: %w", err)
+	}
+
+	if err := strata.Init[Config](path); err != nil {
+		return "", fmt.Errorf("init config: %w", err)
+	}
+
+	return path, nil
+}
+
 func validateZoomStep(v float64) error {
 	if math.IsNaN(v) || math.IsInf(v, 0) {
 		return errNotFinite
@@ -456,7 +486,10 @@ func wrapMetaError(meta *strata.Metadata, key string, err error) error {
 		return fmt.Errorf("%s: %w", key, err)
 	}
 
-	return meta.NewConfigError(key, err)
+	// ConfigError already carries the key, the offending value, and the layer
+	// that supplied it; wrapping it here would repeat the key and hide its
+	// origin rendering.
+	return meta.NewConfigError(key, err) //nolint:wrapcheck // pass-through diagnostic
 }
 
 func strataOptions(opts LoadOptions) []strata.Option {
@@ -476,30 +509,4 @@ func strataOptions(opts LoadOptions) []strata.Option {
 	}
 
 	return strataOpts
-}
-
-func Load(opts LoadOptions) (Config, error) {
-	cfg, err := strata.Load[Config](strataOptions(opts)...)
-	if err != nil {
-		return Config{}, fmt.Errorf("load config: %w", err)
-	}
-
-	return cfg, nil
-}
-
-func Init(opts LoadOptions) (string, error) {
-	path, err := strata.EditPath(strataOptions(opts)...)
-	if err != nil {
-		return "", fmt.Errorf("resolve config path: %w", err)
-	}
-
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		return "", fmt.Errorf("create config directory: %w", err)
-	}
-
-	if err := strata.Init[Config](path); err != nil {
-		return "", fmt.Errorf("init config: %w", err)
-	}
-
-	return path, nil
 }

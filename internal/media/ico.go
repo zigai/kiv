@@ -231,8 +231,14 @@ func parseDIBLayout(data []byte, size int64) (dibLayout, error) {
 	}
 
 	pixelStart := headerSize + paletteSize*paletteEntrySize
+
+	// Width and height were validated above as positive and at most
+	// icoMaxDimension, so the stride and row count fit in uint64.
+	//nolint:gosec // G115: dimensions are bounded above.
 	pixelEnd := pixelStart + uint64(dibStride(width, bpp))*uint64(height)
 
+	// size is len(data) or a uint32 directory entry, so it is never negative.
+	//nolint:gosec // G115: size comes from an unsigned length.
 	if pixelEnd > uint64(size) {
 		return dibLayout{}, fmt.Errorf("%w: truncated bitmap", errICO)
 	}
@@ -276,8 +282,8 @@ func (d dib) pixel(row []byte, x int) color.NRGBA {
 		v := binary.LittleEndian.Uint16(row[x*2:])
 
 		return color.NRGBA{
-			R: expand5(v >> 10), //nolint:mnd // 5-5-5 layout
-			G: expand5(v >> 5),  //nolint:mnd // 5-5-5 layout
+			R: expand5(v >> 10),
+			G: expand5(v >> 5),
 			B: expand5(v),
 			A: opaque,
 		}

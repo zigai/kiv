@@ -102,7 +102,12 @@ func (s *session) handle(msg tea.Msg) {
 		// tea.Sequence produces an unexported slice of commands.
 		if seq := reflect.ValueOf(msg); seq.Kind() == reflect.Slice {
 			for i := range seq.Len() {
-				s.handle(seq.Index(i).Interface().(tea.Cmd)())
+				cmd, ok := reflect.TypeAssert[tea.Cmd](seq.Index(i))
+				if !ok {
+					panic(fmt.Sprintf("sequence item %d has type %T", i, seq.Index(i).Interface()))
+				}
+
+				s.handle(cmd())
 			}
 
 			return
@@ -182,7 +187,12 @@ func (s *session) footer() string {
 }
 
 func (s *session) marked() []string {
-	return s.model.(tui.Model).MarkedPaths()
+	model, ok := s.model.(tui.Model)
+	if !ok {
+		panic(fmt.Sprintf("session model has type %T", s.model))
+	}
+
+	return model.MarkedPaths()
 }
 
 func (s *session) close() {
@@ -268,10 +278,10 @@ func pngData(t *testing.T, width int, height int, fill color.Color) []byte {
 	return buf.Bytes()
 }
 
-func gifData(t *testing.T, frames int, loopCount int) []byte {
+func gifData(t *testing.T, frames int) []byte {
 	t.Helper()
 
-	anim := &gif.GIF{LoopCount: loopCount}
+	anim := &gif.GIF{}
 
 	for i := range frames {
 		frame := image.NewPaletted(image.Rect(0, 0, 40, 20), palette.Plan9)
@@ -501,7 +511,7 @@ func TestReloadDropsRenderOfOldImage(t *testing.T) {
 
 func TestAnimationSlowerThanItsDelayStillAdvances(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		img, err := media.LoadBytes(t.Context(), "anim.gif", gifData(t, 4, 0))
+		img, err := media.LoadBytes(t.Context(), "anim.gif", gifData(t, 4))
 		if err != nil {
 			t.Fatalf("load: %v", err)
 		}
@@ -538,7 +548,7 @@ func TestAnimationLookaheadIsDroppedOnNavigation(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		gate := make(chan struct{})
 
-		img, err := media.LoadBytes(t.Context(), "anim.gif", gifData(t, 3, 0))
+		img, err := media.LoadBytes(t.Context(), "anim.gif", gifData(t, 3))
 		if err != nil {
 			t.Fatalf("load: %v", err)
 		}
@@ -811,7 +821,7 @@ func TestHelpOverlayHidesAndRestoresPlacement(t *testing.T) {
 			"Actions", "Quit / close overlay",
 		)
 
-		for _, line := range strings.Split(s.screen(), "\n") {
+		for line := range strings.SplitSeq(s.screen(), "\n") {
 			if width := len([]rune(line)); width != 80 {
 				t.Fatalf("line is %d columns wide, want 80: %q", width, line)
 			}
@@ -1061,7 +1071,7 @@ func TestRotateAndFlip(t *testing.T) {
 
 func TestAnimationPlaybackControls(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		files := map[string][]byte{"anim.gif": gifData(t, 3, 0)}
+		files := map[string][]byte{"anim.gif": gifData(t, 3)}
 		s := newBubbleSession(t, bytesOptions(files, "anim.gif"))
 		ahead := s.resize(80, 30)
 		requireContains(t, s.footer(), "▶ 1/3")
@@ -1103,7 +1113,7 @@ func TestAnimationPlaybackControls(t *testing.T) {
 
 func TestAnimationStopsAfterLoopLimit(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		files := map[string][]byte{"anim.gif": gifData(t, 2, 0)}
+		files := map[string][]byte{"anim.gif": gifData(t, 2)}
 		opts := bytesOptions(files, "anim.gif")
 		load := opts.Loader
 		opts.Loader = func(ctx context.Context, path string) (*media.Image, error) {
@@ -1128,7 +1138,7 @@ func TestAnimationStopsAfterLoopLimit(t *testing.T) {
 func TestAnimationUploadsAreBoundedAndReleased(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		files := map[string][]byte{
-			"anim.gif": gifData(t, 40, 0),
+			"anim.gif": gifData(t, 40),
 			"next.png": pngData(t, 10, 10, color.White),
 		}
 		s := newBubbleSession(t, bytesOptions(files, "anim.gif", "next.png"))
@@ -1241,6 +1251,7 @@ func TestWatchReloadsChangedFile(t *testing.T) {
 
 		for {
 			footer := s.footer()
+
 			if !slices.ContainsFunc(wants, func(want string) bool {
 				return !strings.Contains(footer, want)
 			}) {
@@ -1642,7 +1653,7 @@ func TestInfoOverlayOmitsMissingEXIFAndDescribesAnimation(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		s := newBubbleSession(
 			t,
-			bytesOptions(map[string][]byte{"anim.gif": gifData(t, 3, 0)}, "anim.gif"),
+			bytesOptions(map[string][]byte{"anim.gif": gifData(t, 3)}, "anim.gif"),
 		)
 		s.resize(80, 30)
 		s.press("i")
@@ -1709,7 +1720,7 @@ func TestHalfblockModeNeverEmitsKittySequences(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		files := map[string][]byte{
 			"a.png":    pngData(t, 40, 20, color.NRGBA{R: 200, G: 10, B: 20, A: 255}),
-			"anim.gif": gifData(t, 3, 0),
+			"anim.gif": gifData(t, 3),
 		}
 		opts := bytesOptions(files, "a.png", "anim.gif")
 		opts.Protocol = kitty.ProtocolHalfblock
@@ -1721,7 +1732,7 @@ func TestHalfblockModeNeverEmitsKittySequences(t *testing.T) {
 		requireContains(t, s.footer(), "half-block mode (no kitty graphics)")
 		requireContains(t, s.model.View().Content, "▀", "38;2;200;10;20m")
 
-		for _, line := range strings.Split(s.screen(), "\n") {
+		for line := range strings.SplitSeq(s.screen(), "\n") {
 			if width := len([]rune(line)); width != 80 {
 				t.Fatalf("line is %d columns wide, want 80: %q", width, line)
 			}
@@ -1998,7 +2009,8 @@ func TestTmuxPassthroughRendersPlaceholders(t *testing.T) {
 		// Opening Image Info keeps placeholders around the card while keeping every row aligned.
 		s.press("i")
 		requireContains(t, s.model.View().Content, "\U0010EEEE", "Image Info")
-		for _, line := range strings.Split(s.screen(), "\n") {
+
+		for line := range strings.SplitSeq(s.screen(), "\n") {
 			if width := lipgloss.Width(line); width != 80 {
 				t.Fatalf("info line width = %d, want 80: %q", width, line)
 			}
@@ -2028,7 +2040,8 @@ func TestHalfblockInfoOverlayKeepsImageVisible(t *testing.T) {
 
 		s.press("i")
 		requireContains(t, s.screen(), "Image Info", "▀")
-		for _, line := range strings.Split(s.screen(), "\n") {
+
+		for line := range strings.SplitSeq(s.screen(), "\n") {
 			if width := len([]rune(line)); width != 80 {
 				t.Fatalf("halfblock info line width = %d, want 80: %q", width, line)
 			}
@@ -2160,11 +2173,13 @@ func TestCustomKeybindingsAndHelpOverlay(t *testing.T) {
 
 		// Default quit key no longer quits; rebound quit key does.
 		s.press("q")
+
 		if s.quit {
 			t.Fatal("default 'q' should not quit when rebound to 'Q'")
 		}
 
 		s.press("Q")
+
 		if !s.quit {
 			t.Fatal("rebound 'Q' should quit")
 		}
@@ -2173,7 +2188,7 @@ func TestCustomKeybindingsAndHelpOverlay(t *testing.T) {
 
 func TestNoAutoplayOpensAnimatedImagePaused(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		files := map[string][]byte{"anim.gif": gifData(t, 2, 0)}
+		files := map[string][]byte{"anim.gif": gifData(t, 2)}
 		opts := bytesOptions(files, "anim.gif")
 		opts.NoAutoplay = true
 		s := newBubbleSession(t, opts)

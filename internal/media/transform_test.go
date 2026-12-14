@@ -15,11 +15,11 @@ import (
 	"github.com/zigai/kiv/internal/media"
 )
 
-// numberedImage stores 1..w*h in the red channel, row by row.
-func numberedImage(w, h int) *image.NRGBA {
-	img := image.NewNRGBA(image.Rect(0, 0, w, h))
-	for i := range w * h {
-		img.SetNRGBA(i%w, i/w, color.NRGBA{R: uint8(i + 1), A: 255})
+// numberedImage stores 1..6 in the red channel of a 3x2 image, row by row.
+func numberedImage() *image.NRGBA {
+	img := image.NewNRGBA(image.Rect(0, 0, 3, 2))
+	for i := range 6 {
+		img.SetNRGBA(i%3, i/3, color.NRGBA{R: uint8(i + 1), A: 255})
 	}
 
 	return img
@@ -79,7 +79,7 @@ func TestApplyTransform(t *testing.T) {
 
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
-			requireNumbers(t, media.ApplyTransform(numberedImage(3, 2), tt.tr), tt.want)
+			requireNumbers(t, media.ApplyTransform(numberedImage(), tt.tr), tt.want)
 
 			w, h := tt.tr.Dimensions(3, 2)
 			if w != len(tt.want[0]) || h != len(tt.want) {
@@ -90,7 +90,7 @@ func TestApplyTransform(t *testing.T) {
 }
 
 func TestApplyTransformHandlesOffsetBounds(t *testing.T) {
-	sub := numberedImage(3, 2).SubImage(image.Rect(1, 0, 3, 2))
+	sub := numberedImage().SubImage(image.Rect(1, 0, 3, 2))
 
 	requireNumbers(
 		t,
@@ -116,13 +116,23 @@ func TestTransformStepsActOnTheDisplayedView(t *testing.T) {
 				for _, flipH := range []bool{false, true} {
 					for _, flipV := range []bool{false, true} {
 						start := media.Transform{Rotate: rotate, FlipH: flipH, FlipV: flipV}
-						got := media.ApplyTransform(numberedImage(3, 2), tt.step(start))
+						got := media.ApplyTransform(numberedImage(), tt.step(start))
 						want := media.ApplyTransform(
-							media.ApplyTransform(numberedImage(3, 2), start),
+							media.ApplyTransform(numberedImage(), start),
 							tt.same,
 						)
 
-						if !bytes.Equal(got.(*image.NRGBA).Pix, want.(*image.NRGBA).Pix) ||
+						gotImage, ok := got.(*image.NRGBA)
+						if !ok {
+							t.Fatalf("transformed image has type %T", got)
+						}
+
+						wantImage, ok := want.(*image.NRGBA)
+						if !ok {
+							t.Fatalf("expected image has type %T", want)
+						}
+
+						if !bytes.Equal(gotImage.Pix, wantImage.Pix) ||
 							got.Bounds() != want.Bounds() {
 							t.Fatalf("step from %+v does not match the displayed view", start)
 						}
@@ -204,7 +214,11 @@ func TestCompositeBackground(t *testing.T) {
 				{X: 8, Y: 0}: tt.next,
 				{X: 8, Y: 8}: tt.corner,
 			} {
-				got := color.NRGBAModel.Convert(out.At(pt.X, pt.Y)).(color.NRGBA)
+				got, ok := color.NRGBAModel.Convert(out.At(pt.X, pt.Y)).(color.NRGBA)
+				if !ok {
+					t.Fatalf("pixel %v has type %T", pt, out.At(pt.X, pt.Y))
+				}
+
 				if absDiff(got.R, want.R) > 1 || absDiff(got.G, want.G) > 1 ||
 					absDiff(got.B, want.B) > 1 || got.A != want.A {
 					t.Errorf("pixel %v = %v, want %v", pt, got, want)
@@ -236,15 +250,15 @@ func TestCompositeBackgroundCheckerCoversEveryPixel(t *testing.T) {
 	}
 }
 
-func absDiff(a, b uint8) uint8 {
+func absDiff(a uint8, b uint8) uint8 {
 	return max(a, b) - min(a, b)
 }
 
 func TestRenderKeepsOriginalPNGOnlyWhenNothingChanges(t *testing.T) {
-	transparent := numberedImage(3, 2)
+	transparent := numberedImage()
 	transparent.SetNRGBA(0, 0, color.NRGBA{})
 
-	opaqueImg, opaquePNG := loadPNG(t, numberedImage(3, 2))
+	opaqueImg, opaquePNG := loadPNG(t, numberedImage())
 	alphaImg, alphaPNG := loadPNG(t, transparent)
 
 	if opaqueImg.HasAlpha || !alphaImg.HasAlpha {
@@ -286,7 +300,7 @@ func TestRenderKeepsOriginalPNGOnlyWhenNothingChanges(t *testing.T) {
 }
 
 func TestRenderTransformsAndFlattens(t *testing.T) {
-	src := numberedImage(3, 2)
+	src := numberedImage()
 	src.SetNRGBA(0, 0, color.NRGBA{})
 
 	img, _ := loadPNG(t, src)
@@ -460,7 +474,7 @@ func TestRenderReportsCorruptPixelsFoundLate(t *testing.T) {
 }
 
 func TestStaticPNGDecodesOnceUnderConcurrentUse(t *testing.T) {
-	src := numberedImage(3, 2)
+	src := numberedImage()
 	src.SetNRGBA(0, 0, color.NRGBA{})
 
 	img, original := loadPNG(t, src)

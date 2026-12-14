@@ -505,19 +505,19 @@ func (img *Image) cacheFramePNG(idx int, pngBytes []byte) {
 
 func orientationTransform(orientation int) Transform {
 	switch orientation {
-	case 2: //nolint:mnd // EXIF orientation values
+	case 2:
 		return Transform{Rotate: 0, FlipH: true, FlipV: false}
-	case 3: //nolint:mnd // EXIF orientation values
+	case 3:
 		return Transform{Rotate: halfTurn, FlipH: false, FlipV: false}
-	case 4: //nolint:mnd // EXIF orientation values
+	case 4:
 		return Transform{Rotate: 0, FlipH: false, FlipV: true}
-	case 5: //nolint:mnd // EXIF orientation values
+	case 5:
 		return Transform{Rotate: quarterTurn, FlipH: true, FlipV: false}
-	case 6: //nolint:mnd // EXIF orientation values
+	case 6:
 		return Transform{Rotate: quarterTurn, FlipH: false, FlipV: false}
-	case 7: //nolint:mnd // EXIF orientation values
+	case 7:
 		return Transform{Rotate: threeQuarterTurn, FlipH: true, FlipV: false}
-	case 8: //nolint:mnd // EXIF orientation values
+	case 8:
 		return Transform{Rotate: threeQuarterTurn, FlipH: false, FlipV: false}
 	default:
 		return Transform{}

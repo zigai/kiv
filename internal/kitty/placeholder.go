@@ -119,6 +119,7 @@ func PlaceholderSpan(
 	}
 
 	startCol := max(fromCol, max(p.DstCol, 0))
+
 	endCol := min(toCol, p.DstCol+min(p.DstCols, len(diacritics)))
 	if startCol >= endCol {
 		return ""

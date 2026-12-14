@@ -23,6 +23,9 @@ const (
 
 	streamBatchRows = 64
 	streamBatches   = 4
+
+	// pngAverageDivisor is the 2 of the Average filter's floor((left+above)/2).
+	pngAverageDivisor = 2
 )
 
 type rowBatch struct {
@@ -31,29 +34,33 @@ type rowBatch struct {
 	err  error
 }
 
+type scaledPNG struct {
+	image  *image.NRGBA
+	opaque bool
+	width  int
+	height int
+}
+
+type pngStream struct {
+	width     int
+	height    int
+	pixelSize int
+	stride    int
+	scaler    boxScaler
+}
+
 // thumbnailPNG scales a non-interlaced 8-bit RGB or RGBA PNG while it is
 // inflated, overlapping inflation, unfiltering, and scaling, and never holds
 // the full-size image. ok is false for files it leaves to the full decoder,
 // which also reports their errors.
 func thumbnailPNG(ctx context.Context, data []byte, maxDim int) (*scaledPNG, bool, error) {
 	info, meta, ok := inspectPNG(data)
-	if !ok || data[pngDepthOffset] != 8 || data[pngInterlaceOffset] != 0 ||
-		meta.transparency != nil {
+	if !ok || !streamScaleablePNG(data, meta) {
 		return nil, false, nil
 	}
 
-	pixelSize := 0
-
-	switch data[pngColorTypeOffset] {
-	case pngRGB:
-		pixelSize = pngRGBPixelSize
-	case pngRGBA:
-		pixelSize = rgbaPixelSize
-	default:
-		return nil, false, nil
-	}
-
-	if !orientationTransform(parseEXIFBlock(meta.exif).Orientation).IsIdentity() {
+	pixelSize, ok := pngPixelSize(data[pngColorTypeOffset])
+	if !ok {
 		return nil, false, nil
 	}
 
@@ -85,7 +92,7 @@ func thumbnailPNG(ctx context.Context, data []byte, maxDim int) (*scaledPNG, boo
 	out, err := stream.scale(ctx, idatReader(data))
 	if err != nil {
 		if ctxErr := ctx.Err(); ctxErr != nil {
-			return nil, false, ctxErr
+			return nil, false, ctxErr //nolint:wrapcheck // context.Canceled stays matchable by errors.Is.
 		}
 
 		return nil, false, nil
@@ -99,11 +106,26 @@ func thumbnailPNG(ctx context.Context, data []byte, maxDim int) (*scaledPNG, boo
 	}, true, nil
 }
 
-type scaledPNG struct {
-	image  *image.NRGBA
-	opaque bool
-	width  int
-	height int
+// streamScaleablePNG reports whether the streaming scaler handles this PNG: an
+// 8-bit non-interlaced image with no transparency chunk and no orientation
+// baked into its EXIF block.
+func streamScaleablePNG(data []byte, meta pngMetadata) bool {
+	if data[pngDepthOffset] != 8 || data[pngInterlaceOffset] != 0 || meta.transparency != nil {
+		return false
+	}
+
+	return orientationTransform(parseEXIFBlock(meta.exif).Orientation).IsIdentity()
+}
+
+func pngPixelSize(colorType byte) (int, bool) {
+	switch colorType {
+	case pngRGB:
+		return pngRGBPixelSize, true
+	case pngRGBA:
+		return rgbaPixelSize, true
+	default:
+		return 0, false
+	}
 }
 
 func (s *scaledPNG) result() image.Image {
@@ -112,14 +134,6 @@ func (s *scaledPNG) result() image.Image {
 	}
 
 	return s.image
-}
-
-type pngStream struct {
-	width     int
-	height    int
-	pixelSize int
-	stride    int
-	scaler    boxScaler
 }
 
 func idatReader(data []byte) io.Reader {
@@ -223,9 +237,18 @@ func (p *pngStream) inflate(
 		y += rows
 	}
 
-	// Reading to the end checks the zlib checksum, as image/png does.
-	if _, err := io.Copy(io.Discard, zr); err != nil {
+	// Reading to the end checks the zlib checksum, as image/png does. A valid
+	// stream ends with the last row, so trailing output is rejected instead of
+	// being inflated without bound.
+	n, err := io.Copy(io.Discard, io.LimitReader(zr, 1))
+	if err != nil {
 		send(rowBatch{pix: nil, rows: 0, err: fmt.Errorf("inflate: %w", err)})
+	} else if n > 0 {
+		send(rowBatch{
+			pix:  nil,
+			rows: 0,
+			err:  fmt.Errorf("%w: png trailing image data", ErrUnsupported),
+		})
 	}
 }
 
@@ -331,11 +354,12 @@ func unfilterRow(filter byte, cur []byte, prev []byte, bpp int) error {
 		}
 	case pngFilterAverage:
 		for i := range bpp {
-			cur[i] += prev[i] / 2
+			cur[i] += prev[i] / pngAverageDivisor
 		}
 
 		for i := bpp; i < len(cur); i++ {
-			cur[i] += uint8((int(cur[i-bpp]) + int(prev[i])) / 2) //nolint:gosec // at most 255
+			avg := (int(cur[i-bpp]) + int(prev[i])) / pngAverageDivisor
+			cur[i] += uint8(avg) //nolint:gosec // at most 255
 		}
 	case pngFilterPaeth:
 		unfilterPaeth(cur, prev, bpp)

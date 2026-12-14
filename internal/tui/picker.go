@@ -135,7 +135,9 @@ func (v *viewer) renderPickerLines(cols int, rows int) []string {
 	queryBudget := inner - lipgloss.Width(prompt+cursor)
 	query := v.styles.bright.Render(truncateLeft(v.picker.query, queryBudget))
 
-	content := []string{fitLine(prompt+query+cursor, inner, v.styles.base)}
+	content := make([]string, 0, 1+len(v.paths))
+	content = append(content, fitLine(prompt+query+cursor, inner, v.styles.base))
+
 	for _, hint := range pickerHints(len(v.paths), inner) {
 		content = append(content, v.styles.dim.Render(hint))
 	}

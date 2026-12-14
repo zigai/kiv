@@ -54,6 +54,14 @@ const (
 	graphicsProbe = "\x1b_Gi=31,s=1,v=1,a=q,t=d,f=24;AAAA\x1b\\"
 	localProbe    = "\x1b_Gi=32,f=32,s=1,v=1,t=s,a=q;"
 	deviceAttrs   = "\x1b[c"
+
+	// shmMount is the Linux tmpfs the transport publishes its objects into.
+	shmMount = "/dev/shm"
+)
+
+var (
+	errUnexpectedQuery = errors.New("unexpected query")
+	errProbeObject     = errors.New("probe object mismatch")
 )
 
 func readQuery(master *os.File) ([]byte, error) {
@@ -63,7 +71,7 @@ func readQuery(master *os.File) ([]byte, error) {
 	for !bytes.HasSuffix(query, []byte(deviceAttrs)) {
 		n, err := master.Read(buf)
 		if err != nil {
-			return nil, err
+			return nil, fmt.Errorf("read probe query: %w", err)
 		}
 
 		query = append(query, buf[:n]...)
@@ -80,20 +88,25 @@ func readProbeObject(master *os.File, prefix string) ([]byte, error) {
 
 	encoded, found := bytes.CutPrefix(query, []byte(prefix+localProbe))
 	if !found {
-		return nil, fmt.Errorf("unexpected query %q", query)
+		return nil, fmt.Errorf("%w: %q", errUnexpectedQuery, query)
 	}
 
 	encoded, found = bytes.CutSuffix(encoded, []byte("\x1b\\"+deviceAttrs))
 	if !found || bytes.ContainsRune(encoded, 0x1b) {
-		return nil, fmt.Errorf("unexpected query %q", query)
+		return nil, fmt.Errorf("%w: %q", errUnexpectedQuery, query)
 	}
 
 	name, err := base64.StdEncoding.DecodeString(string(encoded))
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("decode probe name: %w", err)
 	}
 
-	return os.ReadFile(filepath.Join("/dev/shm", string(name)))
+	pixel, err := os.ReadFile(filepath.Join(shmMount, string(name)))
+	if err != nil {
+		return nil, fmt.Errorf("read probe object: %w", err)
+	}
+
+	return pixel, nil
 }
 
 func serveProbe(master *os.File, prefix string, reply string) <-chan error {
@@ -102,10 +115,11 @@ func serveProbe(master *os.File, prefix string, reply string) <-chan error {
 	go func() {
 		pixel, err := readProbeObject(master, prefix)
 		if err == nil && !bytes.Equal(pixel, make([]byte, 4)) {
-			err = fmt.Errorf("probe object holds %v, want 4 zero bytes", pixel)
+			err = fmt.Errorf("%w: holds %v, want 4 zero bytes", errProbeObject, pixel)
 		}
 
 		_, _ = master.WriteString(reply)
+
 		served <- err
 	}()
 
@@ -381,6 +395,7 @@ func TestProbeTerminalKittyProbesOnlyLocalTransport(t *testing.T) {
 
 func TestProbeTerminalSkipsQuery(t *testing.T) {
 	kittyCaps := kitty.TerminalCaps{Protocol: kitty.ProtocolKitty, LocalTransport: false}
+
 	tests := []struct {
 		name      string
 		tmux      string

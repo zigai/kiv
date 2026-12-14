@@ -201,7 +201,7 @@ type viewer struct {
 	activeKey    uploadKey // view that activeID shows
 	activeW      int       // pixel dimensions of activeID as uploaded
 	activeH      int
-	placedCount  int
+	placedCount  uint32
 	paintSeq     int
 	paintPending bool
 	painted      bool // the alternate screen is up
@@ -334,7 +334,7 @@ func NewModel(ctx context.Context, opts Options) Model {
 		keys:        keys,
 		overlayKeys: buildOverlayKeys(keys),
 	}
-	v.viewerKeys = v.buildViewerKeys()
+	v.viewerKeys = v.buildViewerKeys() //nolint:contextcheck // The model holds its session context.
 	v.applyDefaults()
 
 	if opts.Width > 0 && opts.Height > 0 {
@@ -456,12 +456,26 @@ func (v *viewer) handle(msg tea.Msg) tea.Cmd {
 		return v.handleKey(msg)
 	case tea.MouseMsg:
 		return v.handleMouse(msg)
+	default:
+		return v.handleRender(msg)
+	}
+}
+
+func (v *viewer) handleRender(msg tea.Msg) tea.Cmd {
+	switch msg := msg.(type) {
 	case AltScreenEnteredMsg:
 		return v.handleAltScreenEntered()
 	case paintImageMsg:
 		return v.handlePaint(msg)
 	case FrameFlushedMsg:
 		return v.handleFrameFlushed()
+	default:
+		return v.handleAsync(msg)
+	}
+}
+
+func (v *viewer) handleAsync(msg tea.Msg) tea.Cmd {
+	switch msg := msg.(type) {
 	case imageLoadedMsg:
 		return v.handleLoaded(msg)
 	case showLoadingMsg:

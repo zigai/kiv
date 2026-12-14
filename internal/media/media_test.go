@@ -21,7 +21,7 @@ import (
 	"github.com/zigai/kiv/internal/media"
 )
 
-func writePNG(t *testing.T, path string, w, h int) []byte {
+func writePNG(t *testing.T, path string, w int, h int) []byte {
 	t.Helper()
 
 	img := image.NewRGBA(image.Rect(0, 0, w, h))
@@ -39,7 +39,7 @@ func writePNG(t *testing.T, path string, w, h int) []byte {
 	return buf.Bytes()
 }
 
-func writeJPEG(t *testing.T, path string, w, h int) {
+func writeJPEG(t *testing.T, path string, w int, h int) {
 	t.Helper()
 
 	img := image.NewRGBA(image.Rect(0, 0, w, h))
@@ -285,7 +285,16 @@ func TestDiscoverRecursive(t *testing.T) {
 	dir := t.TempDir()
 
 	now := time.Now()
-	for _, name := range []string{"top.png", "set2/x.png", "set10/x.png", "set2/deep/y.svg", ".hidden/z.png", "set2/n.txt"} {
+	names := []string{
+		"top.png",
+		"set2/x.png",
+		"set10/x.png",
+		"set2/deep/y.svg",
+		".hidden/z.png",
+		"set2/n.txt",
+	}
+
+	for _, name := range names {
 		writeSized(t, filepath.Join(dir, name), 1, now)
 	}
 
@@ -834,7 +843,7 @@ func TestLoadLazyFilePNGMatchesEagerLoad(t *testing.T) {
 		return slices.Insert(buf.Bytes(), pngIHDREnd, extra...)
 	}
 
-	rgba := numberedImage(3, 2)
+	rgba := numberedImage()
 	rgba.SetNRGBA(1, 1, color.NRGBA{R: 9, G: 8, B: 7, A: 100})
 
 	opaque := image.NewRGBA(rect)
@@ -1022,7 +1031,7 @@ func TestLoadLazyFilePNGReportsCorruptPixelsOnDecode(t *testing.T) {
 }
 
 func TestLoadLazyFilePNGUnderConcurrentUse(t *testing.T) {
-	src := numberedImage(3, 2)
+	src := numberedImage()
 	src.SetNRGBA(0, 0, color.NRGBA{})
 
 	var buf bytes.Buffer

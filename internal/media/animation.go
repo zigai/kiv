@@ -209,7 +209,7 @@ func parseWebPAnimation(data []byte) (webpAnimation, bool) {
 			// A 24-bit duration followed by the frame flags byte.
 			durationMillis := binary.LittleEndian.Uint32(
 				chunk[anmfDurationOffset:],
-			) & 0xffffff //nolint:mnd // 24-bit mask
+			) & 0xffffff
 			anim.delays = append(
 				anim.delays,
 				frameDelay(time.Duration(durationMillis)*time.Millisecond),

@@ -3,6 +3,7 @@ package tui
 import (
 	"fmt"
 	"image"
+	"image/color"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -42,6 +43,17 @@ type halfblockCache struct {
 	pixels image.Image
 	key    halfblockKey
 	lines  []string
+}
+
+// cardRow holds the placement, card box, and styles shared by every row of a
+// placeholder canvas that shows a card on top.
+type cardRow struct {
+	cols     int
+	id       uint32
+	cardRect image.Rectangle
+	place    viewport.Placement
+	bg       color.RGBA
+	fill     lipgloss.Style
 }
 
 func (v *viewer) render() string {
@@ -169,11 +181,15 @@ func (v *viewer) renderPlaceholdersWithCard(
 	card []string,
 	rect image.Rectangle,
 ) []string {
-	p := v.vp.Placement()
-	bg := v.canvasColor()
+	cr := cardRow{
+		cols:     cols,
+		id:       v.activeID,
+		cardRect: rect,
+		place:    v.vp.Placement(),
+		bg:       v.canvasColor(),
+		fill:     fill,
+	}
 	lines := v.renderPlaceholders(cols, rows, fill)
-	imgLeft := max(p.DstCol, 0)
-	imgRight := min(p.DstCol+p.DstCols, cols)
 
 	for i, cardLine := range card {
 		row := rect.Min.Y + i
@@ -181,54 +197,61 @@ func (v *viewer) renderPlaceholdersWithCard(
 			continue
 		}
 
-		rowLeft, rowRight := imgLeft, imgRight
-		if row < p.DstRow || row >= p.DstRow+p.DstRows {
-			rowLeft, rowRight = 0, 0
-		}
-
-		leftStart := min(rowLeft, rect.Min.X)
-		leftEnd := min(max(rowRight, leftStart), rect.Min.X)
-		rightStart := min(max(rowLeft, rect.Max.X), cols)
-		rightEnd := min(max(rowRight, rightStart), cols)
-
-		var b strings.Builder
-		if leftStart > 0 {
-			b.WriteString(fill.Render(strings.Repeat(" ", leftStart)))
-		}
-
-		if leftEnd > leftStart {
-			if span := kitty.PlaceholderSpan(
-				v.activeID,
-				p,
-				row,
-				leftStart,
-				leftEnd,
-				bg,
-			); span != "" {
-				b.WriteString(span)
-			} else {
-				b.WriteString(fill.Render(strings.Repeat(" ", leftEnd-leftStart)))
-			}
-		}
-
-		if gap := rect.Min.X - leftEnd; gap > 0 {
-			b.WriteString(fill.Render(strings.Repeat(" ", gap)))
-		}
-
-		b.WriteString(cardLine)
-
-		if gap := rightStart - rect.Max.X; gap > 0 {
-			b.WriteString(fill.Render(strings.Repeat(" ", gap)))
-		}
-
-		if rightEnd > rightStart {
-			b.WriteString(kitty.PlaceholderSpan(v.activeID, p, row, rightStart, rightEnd, bg))
-		}
-
-		lines[row] = b.String()
+		lines[row] = cr.render(row, cardLine)
 	}
 
 	return lines
+}
+
+// render draws one card row: the spaces before the card, the placeholder bands
+// beside it, and the card text itself.
+func (c cardRow) render(row int, cardLine string) string {
+	imgLeft := max(c.place.DstCol, 0)
+	imgRight := min(c.place.DstCol+c.place.DstCols, c.cols)
+
+	rowLeft, rowRight := imgLeft, imgRight
+	if row < c.place.DstRow || row >= c.place.DstRow+c.place.DstRows {
+		rowLeft, rowRight = 0, 0
+	}
+
+	leftStart := min(rowLeft, c.cardRect.Min.X)
+	leftEnd := min(max(rowRight, leftStart), c.cardRect.Min.X)
+	rightStart := min(max(rowLeft, c.cardRect.Max.X), c.cols)
+	rightEnd := min(max(rowRight, rightStart), c.cols)
+
+	var b strings.Builder
+
+	c.writeSpaces(&b, leftStart)
+
+	if leftEnd > leftStart {
+		if span := c.span(row, leftStart, leftEnd); span != "" {
+			b.WriteString(span)
+		} else {
+			c.writeSpaces(&b, leftEnd-leftStart)
+		}
+	}
+
+	c.writeSpaces(&b, c.cardRect.Min.X-leftEnd)
+
+	b.WriteString(cardLine)
+
+	c.writeSpaces(&b, rightStart-c.cardRect.Max.X)
+
+	if rightEnd > rightStart {
+		b.WriteString(c.span(row, rightStart, rightEnd))
+	}
+
+	return b.String()
+}
+
+func (c cardRow) writeSpaces(b *strings.Builder, count int) {
+	if count > 0 {
+		b.WriteString(c.fill.Render(strings.Repeat(" ", count)))
+	}
+}
+
+func (c cardRow) span(row int, fromCol int, toCol int) string {
+	return kitty.PlaceholderSpan(c.id, c.place, row, fromCol, toCol, c.bg)
 }
 
 func (v *viewer) renderPlaceholders(cols int, rows int, fill lipgloss.Style) []string {

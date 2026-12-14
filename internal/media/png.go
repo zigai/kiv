@@ -318,7 +318,10 @@ func readPNGChunk(data []byte) (string, []byte, bool) {
 	}
 
 	size := uint64(binary.BigEndian.Uint32(data))
-	if size > uint64(len(data)-pngChunkHeaderSize-pngChunkCRCSize) {
+
+	// The length check above keeps the remainder non-negative.
+	remaining := len(data) - pngChunkHeaderSize - pngChunkCRCSize
+	if size > uint64(remaining) { //nolint:gosec // G115: remaining is non-negative here.
 		return "", nil, false
 	}
 

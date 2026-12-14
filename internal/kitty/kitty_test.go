@@ -29,6 +29,7 @@ func TestUploadPNGChunkingAndRoundTrip(t *testing.T) {
 	if chunks[len(chunks)-1] != "" {
 		t.Fatalf("expected trailing ST, got tail %q", chunks[len(chunks)-1])
 	}
+
 	chunks = chunks[:len(chunks)-1]
 
 	if len(chunks) != 3 {
@@ -36,6 +37,7 @@ func TestUploadPNGChunkingAndRoundTrip(t *testing.T) {
 	}
 
 	var decoded bytes.Buffer
+
 	for i, chunk := range chunks {
 		if !strings.HasPrefix(chunk, "\x1b_G") {
 			t.Fatalf("chunk %d missing APC prefix: %q", i, chunk[:min(16, len(chunk))])
@@ -50,16 +52,17 @@ func TestUploadPNGChunkingAndRoundTrip(t *testing.T) {
 			t.Fatalf("chunk %d base64 len %d exceeds 4096", i, len(b64))
 		}
 
-		if i == 0 {
-			if header != "a=t,f=100,i=7,q=2,m=1" {
-				t.Fatalf("first chunk header = %q", header)
-			}
-		} else if i == len(chunks)-1 {
-			if header != "m=0" {
-				t.Fatalf("last chunk header = %q, want m=0", header)
-			}
-		} else if header != "m=1" {
-			t.Fatalf("middle chunk header = %q, want m=1", header)
+		wantHeader := "m=1"
+
+		switch {
+		case i == 0:
+			wantHeader = "a=t,f=100,i=7,q=2,m=1"
+		case i == len(chunks)-1:
+			wantHeader = "m=0"
+		}
+
+		if header != wantHeader {
+			t.Fatalf("chunk %d header = %q, want %q", i, header, wantHeader)
 		}
 
 		raw, err := base64.StdEncoding.DecodeString(b64)
@@ -377,13 +380,16 @@ func TestPlaceFormatsCropAndPassthrough(t *testing.T) {
 	}
 
 	direct := kitty.Place(3, 1, p, kitty.FramingDirect)
+
 	wantAPC := "\x1b_Ga=p,i=3,p=1,x=100,y=50,w=800,h=400,c=40,r=20,C=1,q=2\x1b\\"
 	if !strings.Contains(direct, "\x1b[3;5H") || !strings.Contains(direct, wantAPC) {
 		t.Fatalf("unexpected direct placement: %q", direct)
 	}
 
 	wrapped := kitty.Place(3, 1, p, kitty.FramingTmuxPassthrough)
-	wantVirtual := "\x1bPtmux;\x1b\x1b_Ga=d,d=i,i=3,q=2\x1b\x1b\\\x1b\x1b_Ga=p,U=1,i=3,x=100,y=50,w=800,h=400,c=40,r=20,q=2\x1b\x1b\\\x1b\\"
+
+	wantVirtual := "\x1bPtmux;\x1b\x1b_Ga=d,d=i,i=3,q=2\x1b\x1b\\" +
+		"\x1b\x1b_Ga=p,U=1,i=3,x=100,y=50,w=800,h=400,c=40,r=20,q=2\x1b\x1b\\\x1b\\"
 	if wrapped != wantVirtual {
 		t.Fatalf("passthrough placement = %q, want %q", wrapped, wantVirtual)
 	}
@@ -411,6 +417,7 @@ func TestPlaceholdersPositionsAndEncodesID(t *testing.T) {
 
 	wantRow1 := "   \x1b[48;2;0;0;0m\x1b[38;5;16m\U0010EEEE\u0305\u0305\U0010EEEE\u0305\u030D\x1b[0m"
 	wantRow2 := "   \x1b[48;2;0;0;0m\x1b[38;5;16m\U0010EEEE\u030D\u0305\U0010EEEE\u030D\u030D\x1b[0m"
+
 	if lines[1] != wantRow1 {
 		t.Fatalf("row 1 = %q, want %q", lines[1], wantRow1)
 	}

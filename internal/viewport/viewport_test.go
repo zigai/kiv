@@ -76,12 +76,14 @@ func TestPanClampsWithinImageBounds(t *testing.T) {
 	vp.SetNative()
 
 	vp.PanCells(-1000, -1000)
+
 	p := vp.Placement()
 	if p.SrcX != 0 || p.SrcY != 0 {
 		t.Fatalf("top-left clamp failed: got (%d,%d), want (0,0)", p.SrcX, p.SrcY)
 	}
 
 	vp.PanCells(1000, 1000)
+
 	p = vp.Placement()
 	if p.SrcX+p.SrcW != 2000 || p.SrcY+p.SrcH != 1200 {
 		t.Fatalf(
@@ -109,6 +111,7 @@ func TestExtremeZoomNeverProducesZeroCrop(t *testing.T) {
 func TestZoomOutBelowFitSnapsToFit(t *testing.T) {
 	vp := viewport.New(1600, 900, 80, 30, 10, 20)
 	vp.ZoomCenter(2.0)
+
 	if vp.IsFitted() {
 		t.Fatal("expected IsFitted()=false after zooming in")
 	}
@@ -127,9 +130,11 @@ func TestZoomOutBelowFitSnapsToFit(t *testing.T) {
 }
 
 func TestSmallImageNativeZoomOutDoesNotSnapUpToFit(t *testing.T) {
-	vp := viewport.New(100, 100, 100, 40, 10, 20) // FitScale = 8.0
-	vp.SetNative()                                // Scale = 1.0
-	vp.ZoomCenter(0.5)                            // Should zoom to 0.5, not snap up to 8.0
+	// A 100x100 image on a 100x40 canvas of 10x20 cells fits at 8.0, so native
+	// 1.0 must zoom out to 0.5 rather than snap up to the fit scale.
+	vp := viewport.New(100, 100, 100, 40, 10, 20)
+	vp.SetNative()
+	vp.ZoomCenter(0.5)
 
 	if vp.IsFitted() || vp.Scale >= 1.0 {
 		t.Fatalf(
@@ -170,6 +175,7 @@ func TestSyncFromPreservesRelativeZoomAndCenter(t *testing.T) {
 
 func TestDegenerateCanvasDoesNotPanic(t *testing.T) {
 	vp := viewport.New(100, 100, 0, 0, 0, 0)
+
 	p := vp.Placement()
 	if p.DstCols != 0 || p.DstRows != 0 {
 		t.Fatalf("expected empty placement for zero canvas, got %+v", p)

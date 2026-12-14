@@ -79,6 +79,7 @@ func TestHelpGroupsCoverEveryFlag(t *testing.T) {
 	cmd.InitDefaultHelpFlag()
 
 	grouped := make(map[string]bool)
+
 	for _, group := range rootFlagGroups {
 		for _, name := range group.names {
 			if grouped[name] {
@@ -103,6 +104,7 @@ func TestHelpGroupsCoverEveryFlag(t *testing.T) {
 	}
 
 	prev := -1
+
 	for _, heading := range []string{"\nViewer:\n", "\nGallery:\n", "\nConfig:\n", "\nActions:\n", "--help"} {
 		idx := strings.Index(stdout, heading)
 		if idx <= prev {
@@ -474,13 +476,16 @@ func TestVersionTextMetadata(t *testing.T) {
 
 func TestFitSizeComputesSnugPopupDimensions(t *testing.T) {
 	imgPath := filepath.Join(t.TempDir(), "shot.png")
+
 	f, err := os.Create(imgPath)
 	if err != nil {
 		t.Fatalf("create png: %v", err)
 	}
+
 	if err := png.Encode(f, image.NewRGBA(image.Rect(0, 0, 1280, 800))); err != nil {
 		t.Fatalf("encode png: %v", err)
 	}
+
 	if err := f.Close(); err != nil {
 		t.Fatalf("close png: %v", err)
 	}
@@ -490,6 +495,7 @@ func TestFitSizeComputesSnugPopupDimensions(t *testing.T) {
 	if err != nil || stderr != "" {
 		t.Fatalf("fit-size large failed: err=%v stderr=%q", err, stderr)
 	}
+
 	if got := strings.TrimSpace(stdout); got != "161 49" {
 		t.Fatalf("fit-size large = %q, want %q", got, "161 49")
 	}
@@ -499,26 +505,32 @@ func TestFitSizeComputesSnugPopupDimensions(t *testing.T) {
 	if err != nil || stderr != "" {
 		t.Fatalf("fit-size small failed: err=%v stderr=%q", err, stderr)
 	}
+
 	if got := strings.TrimSpace(stdout); got != "79 27" {
 		t.Fatalf("fit-size small = %q, want %q", got, "79 27")
 	}
 
 	// Tiny icon: capped at 4x upscale rather than stretching across 80% of the monitor.
 	iconPath := filepath.Join(t.TempDir(), "icon.png")
+
 	iconFile, err := os.Create(iconPath)
 	if err != nil {
 		t.Fatalf("create icon png: %v", err)
 	}
+
 	if err := png.Encode(iconFile, image.NewRGBA(image.Rect(0, 0, 64, 64))); err != nil {
 		t.Fatalf("encode icon png: %v", err)
 	}
+
 	if err := iconFile.Close(); err != nil {
 		t.Fatalf("close icon png: %v", err)
 	}
+
 	stdout, stderr, err = executeRootCommand("--fit-size", "179x147:12x26", iconPath)
 	if err != nil || stderr != "" {
 		t.Fatalf("fit-size icon failed: err=%v stderr=%q", err, stderr)
 	}
+
 	if got := strings.TrimSpace(stdout); got != "44 13" {
 		t.Fatalf("fit-size icon = %q, want %q", got, "44 13")
 	}
@@ -526,13 +538,16 @@ func TestFitSizeComputesSnugPopupDimensions(t *testing.T) {
 
 func TestThumbFlagOutputsDimensionsAndBase64PNG(t *testing.T) {
 	imgPath := filepath.Join(t.TempDir(), "wide.png")
+
 	f, err := os.Create(imgPath)
 	if err != nil {
 		t.Fatalf("create png: %v", err)
 	}
+
 	if err := png.Encode(f, image.NewRGBA(image.Rect(0, 0, 1200, 600))); err != nil {
 		t.Fatalf("encode png: %v", err)
 	}
+
 	if err := f.Close(); err != nil {
 		t.Fatalf("close png: %v", err)
 	}
@@ -546,6 +561,7 @@ func TestThumbFlagOutputsDimensionsAndBase64PNG(t *testing.T) {
 	if len(parts) != 3 {
 		t.Fatalf("thumb output fields = %d, want 3", len(parts))
 	}
+
 	if parts[0] != "1200" || parts[1] != "600" {
 		t.Fatalf("thumb orig dims = %s %s, want 1200 600", parts[0], parts[1])
 	}
@@ -554,10 +570,12 @@ func TestThumbFlagOutputsDimensionsAndBase64PNG(t *testing.T) {
 	if err != nil {
 		t.Fatalf("decode base64: %v", err)
 	}
+
 	cfg, err := png.DecodeConfig(bytes.NewReader(raw))
 	if err != nil {
 		t.Fatalf("decode thumb png: %v", err)
 	}
+
 	if cfg.Width != 300 || cfg.Height != 150 {
 		t.Fatalf("thumb png dims = %dx%d, want 300x150", cfg.Width, cfg.Height)
 	}
@@ -635,7 +653,7 @@ func TestDiscoveryFlagsSelectAndOrderImages(t *testing.T) {
 			t.Fatalf("%v: select images: %v", test.flags, err)
 		}
 
-		var got []string
+		got := make([]string, 0, len(viewer.Paths))
 
 		for _, path := range viewer.Paths {
 			rel, err := filepath.Rel(dir, path)
