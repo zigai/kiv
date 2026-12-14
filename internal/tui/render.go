@@ -11,6 +11,7 @@ import (
 	"charm.land/lipgloss/v2"
 
 	"github.com/zigai/kiv/internal/halfblock"
+	"github.com/zigai/kiv/internal/keymap"
 	"github.com/zigai/kiv/internal/kitty"
 	"github.com/zigai/kiv/internal/media"
 	"github.com/zigai/kiv/internal/viewport"
@@ -365,7 +366,12 @@ func (v *viewer) renderFooterText(budget int) string {
 }
 
 func (v *viewer) renderTrashPrompt(width int) string {
-	const before, after = "trash ", "? [y/N]"
+	const before = "trash "
+
+	after := "?"
+	if hint := v.trashPromptHint(); hint != "" {
+		after += " [" + hint + "]"
+	}
 
 	budget := width - lipgloss.Width(before+after)
 	name := truncateRight(filepath.Base(v.trashTarget), budget)
@@ -373,21 +379,54 @@ func (v *viewer) renderTrashPrompt(width int) string {
 	return v.styles.bright.Render(before + name + after)
 }
 
-func (v *viewer) footerParts() []string {
-	switch v.overlay {
-	case overlayHelp:
-		return []string{v.styles.pill.Render(" HELP ")}
-	case overlayInfo:
-		return []string{v.styles.pill.Render(" INFO ")}
-	case overlayPicker:
-		return []string{v.styles.pill.Render(" JUMP ")}
-	case overlayNone:
+func (v *viewer) trashPromptHint() string {
+	var keys []string
+
+	for _, action := range []keymap.Action{keymap.ActionConfirmAccept, keymap.ActionConfirmCancel} {
+		if key := v.keys.FirstBinding(keymap.ScopeConfirm, action); key != "" {
+			keys = append(keys, key)
+		}
 	}
 
-	return slices.DeleteFunc(
-		slices.Concat(v.modeParts(), v.galleryParts(), v.imageParts()),
-		func(part string) bool { return lipgloss.Width(part) == 0 },
-	)
+	return strings.Join(keys, "/")
+}
+
+func (v *viewer) footerParts() []string {
+	var parts []string
+
+	switch v.overlay {
+	case overlayHelp:
+		parts = v.overlayPill(" HELP ")
+	case overlayInfo:
+		parts = v.overlayPill(" INFO ")
+	case overlayPicker:
+		parts = []string{v.styles.pill.Render(" JUMP ")}
+	case overlayNone:
+		parts = slices.DeleteFunc(
+			slices.Concat(v.modeParts(), v.galleryParts(), v.imageParts()),
+			func(part string) bool { return lipgloss.Width(part) == 0 },
+		)
+	}
+
+	if pending := v.matcher.Pending(); len(pending) > 0 {
+		parts = append(parts, v.styles.pill.Render(" "+strings.Join(pending, " ")+" … "))
+	}
+
+	return parts
+}
+
+func (v *viewer) overlayPill(label string) []string {
+	pill := v.styles.pill.Render(label)
+
+	total, page := v.overlayContentRows(), v.overlayPageStep()
+	if total <= page {
+		return []string{pill}
+	}
+
+	first := min(max(v.overlayScroll, 0), total-page)
+	position := fmt.Sprintf("%d-%d/%d", first+1, first+page, total)
+
+	return []string{v.styles.dim.Render(position), pill}
 }
 
 func (v *viewer) modeParts() []string {

@@ -1,12 +1,9 @@
 package tui
 
 import (
-	"strings"
-
 	tea "charm.land/bubbletea/v2"
 
-	"github.com/zigai/kiv/internal/config"
-	"github.com/zigai/kiv/internal/media"
+	"github.com/zigai/kiv/internal/keymap"
 	"github.com/zigai/kiv/internal/viewport"
 )
 
@@ -16,108 +13,32 @@ const (
 	defaultFinePanStep = 1.0
 )
 
-func (v *viewer) buildViewerKeys() map[string]func(*viewer) tea.Cmd {
-	keys := v.keys
-	bindings := make(map[string]func(*viewer) tea.Cmd)
-	bind := func(names []string, action func(*viewer) tea.Cmd) {
-		for _, raw := range names {
-			if key := strings.TrimSpace(raw); key != "" {
-				bindings[key] = action
-			}
-		}
+func (v *viewer) activeScope() keymap.Scope {
+	switch {
+	case v.trashTarget != "":
+		return keymap.ScopeConfirm
+	case v.overlay == overlayHelp:
+		return keymap.ScopeHelp
+	case v.overlay == overlayInfo:
+		return keymap.ScopeInfo
+	case v.overlay == overlayPicker:
+		return keymap.ScopePicker
+	default:
+		return keymap.ScopeViewer
 	}
-
-	bind(keys.ZoomIn, zoomBy(v.zoomStep))
-	bind(keys.ZoomOut, zoomBy(1.0/v.zoomStep))
-	bind(keys.Fit, adjustView((*viewport.State).Fit))
-	bind(keys.FitWidth, adjustView((*viewport.State).FitWidth))
-	bind(keys.FitHeight, adjustView((*viewport.State).FitHeight))
-	bind(keys.Native, adjustView((*viewport.State).SetNative))
-
-	bind(keys.PanLeft, panOrStep(-1, v.panStep))
-	bind(keys.PanRight, panOrStep(1, v.panStep))
-	bind(keys.PanUp, panBy(0, -v.panStep))
-	bind(keys.PanDown, panBy(0, v.panStep))
-	bind(keys.FinePanLeft, panBy(-v.finePanStep, 0))
-	bind(keys.FinePanRight, panBy(v.finePanStep, 0))
-	bind(keys.FinePanUp, panBy(0, -v.finePanStep))
-	bind(keys.FinePanDown, panBy(0, v.finePanStep))
-
-	bind(keys.NextImage, func(v *viewer) tea.Cmd { return v.stepImage(1) })
-	bind(keys.PrevImage, func(v *viewer) tea.Cmd { return v.stepImage(-1) })
-	bind(keys.FirstImage, func(v *viewer) tea.Cmd { return v.jumpTo(0) })
-	bind(keys.LastImage, func(v *viewer) tea.Cmd { return v.jumpTo(len(v.paths) - 1) })
-	bind(keys.SetAnchor, (*viewer).setAnchor)
-	bind(keys.Compare, (*viewer).toggleCompare)
-
-	bind(keys.CycleBG, (*viewer).cycleBackground)
-	bind(keys.RotateCW, transformBy(media.Transform.RotateCW))
-	bind(keys.RotateCCW, transformBy(media.Transform.RotateCCW))
-	bind(keys.FlipH, transformBy(media.Transform.ToggleFlipH))
-	bind(keys.FlipV, transformBy(media.Transform.ToggleFlipV))
-	bind(keys.TogglePlay, (*viewer).togglePlayback)
-	bind(keys.PrevFrame, func(v *viewer) tea.Cmd { return v.stepFrame(-1) })
-	bind(keys.NextFrame, func(v *viewer) tea.Cmd { return v.stepFrame(1) })
-
-	bind(keys.Borderless, (*viewer).toggleBorderless)
-	bind(keys.Reload, (*viewer).reload)
-	bind(keys.Watch, (*viewer).toggleWatch)
-	bind(keys.Mark, (*viewer).toggleMark)
-	bind(keys.Trash, (*viewer).askTrash)
-	bind(keys.CopyPath, (*viewer).copyPath)
-	bind(keys.CopyImage, (*viewer).copyImage)
-	bind(keys.OpenExternal, func(v *viewer) tea.Cmd { return v.openExternally(false) })
-	bind(keys.OpenExternalQuit, func(v *viewer) tea.Cmd { return v.openExternally(true) })
-
-	return bindings
-}
-
-func buildOverlayKeys(keys config.KeysConfig) map[string]func(*viewer) tea.Cmd {
-	bindings := make(map[string]func(*viewer) tea.Cmd)
-	bind := func(names []string, action func(*viewer) tea.Cmd) {
-		for _, raw := range names {
-			if key := strings.TrimSpace(raw); key != "" {
-				bindings[key] = action
-			}
-		}
-	}
-
-	bind(keys.Quit, (*viewer).quit)
-	bind(keys.Help, func(v *viewer) tea.Cmd { return v.toggleOverlay(overlayHelp) })
-	bind(keys.Info, func(v *viewer) tea.Cmd { return v.toggleOverlay(overlayInfo) })
-	bind(keys.Jump, (*viewer).openPicker)
-
-	return bindings
 }
 
 func (v *viewer) handleKey(msg tea.KeyPressMsg) tea.Cmd {
-	key := msg.String()
-
-	switch {
-	case v.trashTarget != "":
-		return v.answerTrash(key == "y" || key == "Y")
-	case key == "ctrl+c":
-		return v.quit()
-	case v.overlay == overlayPicker:
-		return v.handlePickerKey(msg)
-	case key == "esc":
-		if v.overlay != overlayNone {
-			return v.closeOverlay()
-		}
-
-		return v.quit()
+	res := v.matcher.Feed(v.activeScope(), msg)
+	if res.Text != "" && v.overlay == overlayPicker {
+		v.picker.insertText(res.Text)
 	}
 
-	if action, ok := v.viewerKeys[key]; ok {
-		if v.overlay != overlayNone {
-			return nil
-		}
-
-		return action(v)
-	}
-
-	if action, ok := v.overlayKeys[key]; ok {
-		return action(v)
+	switch res.Kind {
+	case keymap.MatchAction:
+		return v.dispatch(res.Action)
+	case keymap.MatchNone, keymap.MatchPending, keymap.MatchText:
+		return nil
 	}
 
 	return nil
@@ -202,6 +123,8 @@ func (v *viewer) openOverlay(target overlay) tea.Cmd {
 	wasHidden := v.overlay.hidesImage()
 	v.overlay = target
 	v.dragging = false
+	v.overlayScroll = 0
+	v.matcher.Reset()
 
 	if target.hidesImage() {
 		if wasHidden {
@@ -216,50 +139,59 @@ func (v *viewer) openOverlay(target overlay) tea.Cmd {
 
 func (v *viewer) closeOverlay() tea.Cmd {
 	v.overlay = overlayNone
+	v.overlayScroll = 0
+	v.matcher.Reset()
 
 	return tea.Batch(v.schedulePaint(), v.scheduleFrame())
 }
 
-func adjustView(adjust func(*viewport.State)) func(*viewer) tea.Cmd {
-	return func(v *viewer) tea.Cmd {
-		if v.active == nil {
-			return nil
-		}
-
-		adjust(&v.vp)
-
-		return v.emit(v.placeSequence())
+func (v *viewer) adjustView(adjust func(*viewport.State)) tea.Cmd {
+	if v.active == nil {
+		return nil
 	}
+
+	adjust(&v.vp)
+
+	return v.emit(v.placeSequence())
 }
 
-func zoomBy(factor float64) func(*viewer) tea.Cmd {
-	return adjustView(func(vp *viewport.State) { vp.ZoomCenter(factor) })
+func (v *viewer) zoomBy(factor float64) tea.Cmd {
+	return v.adjustView(func(vp *viewport.State) { vp.ZoomCenter(factor) })
 }
 
-func panBy(cols float64, rows float64) func(*viewer) tea.Cmd {
-	return func(v *viewer) tea.Cmd {
-		if v.active == nil || !v.vp.CanPan() {
-			return nil
-		}
-
-		v.vp.PanCells(cols, rows)
-
-		return v.emit(v.placeSequence())
+func (v *viewer) panBy(cols float64, rows float64) tea.Cmd {
+	if v.active == nil || !v.vp.CanPan() {
+		return nil
 	}
+
+	v.vp.PanCells(cols, rows)
+
+	return v.emit(v.placeSequence())
 }
 
-func panOrStep(direction int, step float64) func(*viewer) tea.Cmd {
-	pan := panBy(float64(direction)*step, 0)
-
-	return func(v *viewer) tea.Cmd {
-		if v.active != nil && v.vp.CanPan() {
-			return pan(v)
-		}
-
-		return v.stepImage(direction)
+func (v *viewer) panOrStep(direction int, step float64) tea.Cmd {
+	if v.active != nil && v.vp.CanPan() {
+		return v.panBy(float64(direction)*step, 0)
 	}
+
+	return v.stepImage(direction)
 }
 
-func transformBy(change func(media.Transform) media.Transform) func(*viewer) tea.Cmd {
-	return func(v *viewer) tea.Cmd { return v.applyTransform(change) }
+func (v *viewer) panToEdge(dx int, dy int) tea.Cmd {
+	if v.active == nil || !v.vp.CanPan() {
+		return nil
+	}
+
+	return v.adjustView(func(vp *viewport.State) { vp.PanToEdge(dx, dy) })
+}
+
+func (v *viewer) panSpan(dx int, dy int, fraction float64) tea.Cmd {
+	span := float64(v.canvasRows())
+	if dx != 0 {
+		span = float64(v.canvasCols())
+	}
+
+	amount := max(span*fraction, 1)
+
+	return v.panBy(float64(dx)*amount, float64(dy)*amount)
 }

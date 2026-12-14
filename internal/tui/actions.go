@@ -3,6 +3,7 @@ package tui
 import (
 	"path/filepath"
 	"slices"
+	"strings"
 
 	tea "charm.land/bubbletea/v2"
 
@@ -31,9 +32,23 @@ func (v *viewer) jumpTo(index int) tea.Cmd {
 		v.compareIndex = v.index
 	}
 
+	v.prevIndex = v.index
 	v.index = index
 
 	return v.showCurrent(nil)
+}
+
+func (v *viewer) jumpToMarked(direction int) tea.Cmd {
+	count := len(v.paths)
+
+	for offset := 1; offset < count; offset++ {
+		index := ((v.index+direction*offset)%count + count) % count
+		if v.marked[v.paths[index]] {
+			return v.jumpTo(index)
+		}
+	}
+
+	return nil
 }
 
 func (v *viewer) setAnchor() tea.Cmd {
@@ -70,17 +85,37 @@ func (v *viewer) toggleCompare() tea.Cmd {
 	return v.showCurrent(sync)
 }
 
-func (v *viewer) cycleBackground() tea.Cmd {
-	switch v.bg {
-	case media.BackgroundDark:
-		v.bg = media.BackgroundLight
-	case media.BackgroundLight:
-		v.bg = media.BackgroundChecker
-	case media.BackgroundChecker:
-		v.bg = media.BackgroundDark
+func (v *viewer) clearAnchor() tea.Cmd {
+	if !v.compareSet {
+		return nil
 	}
 
-	return tea.Batch(v.setStatus("bg: "+v.bg.String()), v.schedulePaint(), v.showFrame())
+	v.compareSet = false
+	v.compareIndex = -1
+
+	return v.setStatus("anchor cleared")
+}
+
+func (v *viewer) cycleBackground(step int) tea.Cmd {
+	order := []media.Background{
+		media.BackgroundDark,
+		media.BackgroundLight,
+		media.BackgroundChecker,
+	}
+
+	return v.setBackground(order[(slices.Index(order, v.bg)+step+len(order))%len(order)])
+}
+
+func (v *viewer) setBackground(bg media.Background) tea.Cmd {
+	changed := v.bg != bg
+	v.bg = bg
+
+	status := v.setStatus("bg: " + bg.String())
+	if !changed {
+		return status
+	}
+
+	return tea.Batch(status, v.schedulePaint(), v.showFrame())
 }
 
 func (v *viewer) applyTransform(change func(media.Transform) media.Transform) tea.Cmd {
@@ -107,6 +142,42 @@ func (v *viewer) applyTransform(change func(media.Transform) media.Transform) te
 	return tea.Batch(v.requestPopupResize(width, height), v.showFrame())
 }
 
+func (v *viewer) resetTransform() tea.Cmd {
+	if v.transforms[v.currentPath()].IsIdentity() {
+		return nil
+	}
+
+	return v.applyTransform(func(media.Transform) media.Transform { return media.Transform{} })
+}
+
+func (v *viewer) resetView() tea.Cmd {
+	if v.active == nil {
+		return nil
+	}
+
+	delete(v.transforms, v.currentPath())
+
+	width, height := v.active.Width, v.active.Height
+	v.vp = viewport.New(width, height, v.canvasCols(), v.canvasRows(), v.cellW, v.cellH)
+
+	return tea.Batch(v.requestPopupResize(width, height), v.showFrame())
+}
+
+func (v *viewer) redraw() tea.Cmd {
+	v.canvasText = true
+	v.halfblock = halfblockCache{}
+
+	return tea.Batch(tea.ClearScreen, v.hidePlacement(), v.relayout())
+}
+
+func (v *viewer) setBorderless(on bool) tea.Cmd {
+	if v.borderless == on {
+		return nil
+	}
+
+	return v.toggleBorderless()
+}
+
 func (v *viewer) toggleBorderless() tea.Cmd {
 	v.borderless = !v.borderless
 
@@ -120,8 +191,12 @@ func (v *viewer) toggleBorderless() tea.Cmd {
 }
 
 func (v *viewer) toggleMark() tea.Cmd {
-	path := v.currentPath()
+	v.toggleMarkOf(v.currentPath())
 
+	return nil
+}
+
+func (v *viewer) toggleMarkOf(path string) {
 	switch {
 	case path == "":
 	case v.marked[path]:
@@ -129,8 +204,37 @@ func (v *viewer) toggleMark() tea.Cmd {
 	default:
 		v.marked[path] = true
 	}
+}
 
-	return nil
+func (v *viewer) setMark(on bool) {
+	path := v.currentPath()
+	if path == "" {
+		return
+	}
+
+	if on {
+		v.marked[path] = true
+
+		return
+	}
+
+	delete(v.marked, path)
+}
+
+func (v *viewer) markAll() {
+	for _, path := range v.paths {
+		v.marked[path] = true
+	}
+}
+
+func (v *viewer) invertMarks() {
+	for _, path := range v.paths {
+		v.toggleMarkOf(path)
+	}
+}
+
+func (v *viewer) copyText(text string, status string) tea.Cmd {
+	return tea.Batch(v.emit(kitty.CopyTextOSC52(text, v.framing)), v.setStatus(status))
 }
 
 func (v *viewer) copyPath() tea.Cmd {
@@ -139,10 +243,40 @@ func (v *viewer) copyPath() tea.Cmd {
 		return nil
 	}
 
-	return tea.Batch(
-		v.emit(kitty.CopyTextOSC52(path, v.framing)),
-		v.setStatus("copied path"),
-	)
+	return v.copyText(path, "copied path")
+}
+
+func (v *viewer) copyFilename() tea.Cmd {
+	path := v.currentPath()
+	if path == "" {
+		return nil
+	}
+
+	return v.copyText(filepath.Base(path), "copied filename")
+}
+
+func (v *viewer) copyDir() tea.Cmd {
+	path := v.currentPath()
+	if path == "" || path == StdinPath {
+		return nil
+	}
+
+	return v.copyText(filepath.Dir(path), "copied directory")
+}
+
+func (v *viewer) copyInfo() tea.Cmd {
+	rows := v.imageInfo()
+	if v.active != nil {
+		rows = append(rows, exifInfo(v.active.EXIF)...)
+	}
+
+	var text strings.Builder
+
+	for _, row := range rows {
+		text.WriteString(row.label + ": " + row.value + "\n")
+	}
+
+	return v.copyText(text.String(), "copied info")
 }
 
 func (v *viewer) copyImage() tea.Cmd {
@@ -178,41 +312,61 @@ func (v *viewer) openExternally(quitOnSuccess bool) tea.Cmd {
 	}
 }
 
-func (v *viewer) askTrash() tea.Cmd {
-	path := v.currentPath()
-
-	switch path {
+func (v *viewer) trashable() (string, tea.Cmd) {
+	switch path := v.currentPath(); path {
 	case "":
-		return nil
+		return "", nil
 	case StdinPath:
-		return v.setStatus("cannot trash stdin")
+		return "", v.setStatus("cannot trash stdin")
+	default:
+		return path, nil
+	}
+}
+
+func (v *viewer) trashPath(path string) tea.Cmd {
+	ctx, trasher := v.ctx, v.trasher
+
+	return func() tea.Msg {
+		return trashResultMsg{path: path, err: trasher(ctx, path)}
+	}
+}
+
+func (v *viewer) trashNow() tea.Cmd {
+	path, refusal := v.trashable()
+	if path == "" {
+		return refusal
 	}
 
-	if !v.confirmTrash {
-		ctx, trasher := v.ctx, v.trasher
+	return v.trashPath(path)
+}
 
-		return func() tea.Msg {
-			return trashResultMsg{path: path, err: trasher(ctx, path)}
-		}
+func (v *viewer) askTrash() tea.Cmd {
+	if !v.confirmTrash {
+		return v.trashNow()
+	}
+
+	path, refusal := v.trashable()
+	if path == "" {
+		return refusal
 	}
 
 	v.trashTarget = path
+	v.matcher.Reset()
 
 	return v.relayoutPrompt()
 }
 
 func (v *viewer) answerTrash(confirmed bool) tea.Cmd {
-	ctx, path, trasher := v.ctx, v.trashTarget, v.trasher
+	path := v.trashTarget
 	v.trashTarget = ""
-	redraw := v.relayoutPrompt()
+	v.matcher.Reset()
 
+	redraw := v.relayoutPrompt()
 	if !confirmed {
 		return redraw
 	}
 
-	return tea.Batch(redraw, func() tea.Msg {
-		return trashResultMsg{path: path, err: trasher(ctx, path)}
-	})
+	return tea.Batch(redraw, v.trashPath(path))
 }
 
 func (v *viewer) relayoutPrompt() tea.Cmd {
@@ -267,6 +421,13 @@ func (v *viewer) forget(index int) tea.Cmd {
 	delete(v.decoded, path)
 	delete(v.inFlight, path)
 	delete(v.transforms, path)
+
+	switch {
+	case index == v.prevIndex:
+		v.prevIndex = -1
+	case index < v.prevIndex:
+		v.prevIndex--
+	}
 
 	switch {
 	case index == v.compareIndex:

@@ -4,22 +4,28 @@ import (
 	"cmp"
 	"fmt"
 	"image"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
 
+	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
 
+	"github.com/zigai/kiv/internal/keymap"
 	"github.com/zigai/kiv/internal/kitty"
 	"github.com/zigai/kiv/internal/media"
 	"github.com/zigai/kiv/internal/viewport"
 )
 
 const (
-	helpKeyWidth   = 13
-	helpItemWidth  = 37
-	helpColumnGap  = 2
-	helpItemIndent = 1
+	helpMaxWidth    = 84
+	helpMaxKeyWidth = 22
+	helpMinDescRoom = 12
+	helpGap         = 2
+	helpIndent      = 2
+	helpRowIndent   = 4
+	helpKeyShare    = 3
 
 	cardChrome     = 4 // border and one space of padding on each side
 	cardPadding    = 2
@@ -29,174 +35,254 @@ const (
 	maxRatioTerm   = 64
 	byteUnit       = 1024
 	digitGroup     = 3
+
+	helpMouseNote = "mouse pointer: wheel zooms at cursor · drag pans"
 )
 
-type helpItem struct {
-	key  string
-	desc string
-}
+var (
+	helpScopeOrder = []keymap.Scope{
+		keymap.ScopeViewer, keymap.ScopeOverlay, keymap.ScopeHelp, keymap.ScopeInfo,
+		keymap.ScopePicker, keymap.ScopeConfirm, keymap.ScopeGlobal,
+	}
 
-type helpSection struct {
-	title string
-	items []helpItem
-}
+	helpViewerCategories = []string{
+		"Zoom & Fit", "Panning", "Gallery", "Compare", "Transform", "Appearance",
+		"Animation", "Marking", "Files & Clipboard", "Overlays", "Session",
+	}
+)
 
 type infoRow struct {
 	label string
 	value string
 }
 
-func (v *viewer) helpColumns() [][]helpSection {
-	k := v.keys
-
-	return [][]helpSection{
-		{
-			{title: "Zoom & Pan", items: []helpItem{
-				{
-					key:  "wheel " + pairKeys(k.ZoomIn, k.ZoomOut, " "),
-					desc: "Zoom (wheel at cursor)",
-				},
-				{
-					key:  "drag " + dirKeys(k.PanLeft, k.PanDown, k.PanUp, k.PanRight, "arrows"),
-					desc: "Pan",
-				},
-				{
-					key: dirKeys(
-						k.FinePanLeft,
-						k.FinePanDown,
-						k.FinePanUp,
-						k.FinePanRight,
-						"shift+arrows",
-					),
-					desc: "Fine pan",
-				},
-				{key: joinKeys(k.Fit), desc: "Fit to window"},
-				{key: pairKeys(k.FitWidth, k.FitHeight, " / "), desc: "Fit width / height"},
-				{key: joinKeys(k.Native), desc: "1:1 native pixels"},
-			}},
-			{title: "View & Animation", items: []helpItem{
-				{key: pairKeys(k.RotateCW, k.RotateCCW, " / "), desc: "Rotate right / left"},
-				{key: pairKeys(k.FlipH, k.FlipV, " / "), desc: "Flip horiz. / vertical"},
-				{key: joinKeys(k.CycleBG), desc: "Cycle background"},
-				{key: joinKeys(k.TogglePlay), desc: "Play / pause animation"},
-				{key: pairKeys(k.PrevFrame, k.NextFrame, " / "), desc: "Previous / next frame"},
-				{key: joinKeys(k.Info), desc: "Image info & EXIF"},
-				{key: joinKeys(k.Borderless), desc: "Toggle borderless"},
-			}},
-		},
-		{
-			{title: "Gallery & Jump", items: []helpItem{
-				{key: pairKeys(k.PrevImage, k.NextImage, " / "), desc: "Previous / next image"},
-				{key: pairKeys(k.FirstImage, k.LastImage, " / "), desc: "First / last image"},
-				{key: joinKeys(k.Jump), desc: "Jump to or filter"},
-				{key: joinKeys(k.Compare), desc: "Compare, keeps view"},
-				{key: joinKeys(k.SetAnchor), desc: "Set compare anchor"},
-			}},
-			{title: "Actions", items: []helpItem{
-				{key: joinKeys(k.Mark), desc: "Mark / unmark image"},
-				{key: joinKeys(k.Trash), desc: "Move to trash"},
-				{key: pairKeys(k.CopyPath, k.CopyImage, " / "), desc: "Copy path / image"},
-				{
-					key:  pairKeys(k.OpenExternal, k.OpenExternalQuit, " / "),
-					desc: "Open / open & quit",
-				},
-				{key: joinKeys(k.Reload), desc: "Reload image"},
-				{key: joinKeys(k.Watch), desc: "Toggle live watch"},
-				{key: joinKeys(k.Help), desc: "Toggle help"},
-				{
-					key:  joinKeys(append(append([]string(nil), k.Quit...), "esc")),
-					desc: "Quit / close overlay",
-				},
-			}},
-		},
-	}
+type helpRow struct {
+	category string
+	keys     string
+	desc     string
+	name     string
+	bound    bool
 }
 
-func joinKeys(keys []string) string {
-	var clean []string
+type helpGroup struct {
+	scope keymap.Scope
+	rows  []helpRow
+}
 
-	for _, raw := range keys {
-		if key := strings.TrimSpace(raw); key != "" {
-			clean = append(clean, key)
+type helpWidths struct {
+	keys int
+	desc int
+}
+
+func (v *viewer) helpGroups() []helpGroup {
+	groups := make([]helpGroup, 0, len(helpScopeOrder))
+
+	for _, scope := range helpScopeOrder {
+		var rows []helpRow
+
+		for _, spec := range keymap.ScopeSpecs(scope) {
+			bound := len(v.keys.Bindings(scope, spec.Action)) > 0
+			if !bound && !v.helpShowUnbound {
+				continue
+			}
+
+			rows = append(rows, helpRow{
+				category: spec.Category,
+				keys:     v.keys.FormatBindings(scope, spec.Action),
+				desc:     spec.Description,
+				name:     string(scope) + "." + spec.Name,
+				bound:    bound,
+			})
+		}
+
+		if len(rows) == 0 {
+			continue
+		}
+
+		if scope == keymap.ScopeViewer {
+			slices.SortStableFunc(rows, func(a helpRow, b helpRow) int {
+				return cmp.Compare(viewerCategoryRank(a.category), viewerCategoryRank(b.category))
+			})
+		}
+
+		groups = append(groups, helpGroup{scope: scope, rows: rows})
+	}
+
+	return groups
+}
+
+func viewerCategoryRank(category string) int {
+	if rank := slices.Index(helpViewerCategories, category); rank >= 0 {
+		return rank
+	}
+
+	return len(helpViewerCategories)
+}
+
+func (v *viewer) helpWidths(groups []helpGroup, width int) helpWidths {
+	var keys, desc, name int
+
+	for _, group := range groups {
+		for _, row := range group.rows {
+			keys = max(keys, lipgloss.Width(row.keys))
+			desc = max(desc, lipgloss.Width(row.desc))
+			name = max(name, lipgloss.Width(row.name))
 		}
 	}
 
-	if len(clean) == 0 {
-		return "—"
+	keys = min(keys, helpMaxKeyWidth, max(width/helpKeyShare, 1))
+	room := width - helpRowIndent - keys - helpGap
+
+	if v.helpShowActionNames {
+		room -= helpGap + name
+
+		return helpWidths{keys: keys, desc: max(min(desc, room), helpMinDescRoom)}
 	}
 
-	return strings.Join(clean, " / ")
+	return helpWidths{keys: keys, desc: max(min(desc, room), 0)}
 }
 
-func firstKey(keys []string) string {
-	for _, raw := range keys {
-		if key := strings.TrimSpace(raw); key != "" {
-			return key
-		}
+func (v *viewer) helpContent(cols int) ([]string, []int) {
+	width := min(cols, helpMaxWidth)
+	if width <= 0 {
+		return nil, nil
 	}
 
-	return "—"
-}
+	groups := v.helpGroups()
+	widths := v.helpWidths(groups, width)
+	lines := []string{v.helpHint(), ""}
 
-func pairKeys(a []string, b []string, sep string) string {
-	return firstKey(a) + sep + firstKey(b)
-}
+	starts := make([]int, 0, len(groups))
 
-func dirKeys(left []string, down []string, up []string, right []string, fallback string) string {
-	parts := []string{firstKey(left), firstKey(down), firstKey(up), firstKey(right)}
-	if strings.Join(parts, ",") == "left,down,up,right" {
-		return fallback
-	}
-
-	if strings.Join(parts, ",") == "H,J,K,L" {
-		return fallback
-	}
-
-	return strings.Join(parts, "")
-}
-
-func (v *viewer) renderHelpLines(cols int, rows int) []string {
-	columns := v.helpColumns()
-	left, right := v.renderHelpColumn(columns[0]), v.renderHelpColumn(columns[1])
-
-	var block []string
-
-	if cols >= 2*helpItemWidth+helpColumnGap {
-		for i := range max(len(left), len(right)) {
-			line := fitLine(lineAt(left, i), helpItemWidth+helpColumnGap, v.styles.base)
-			block = append(block, line+fitLine(lineAt(right, i), helpItemWidth, v.styles.base))
-		}
-	} else {
-		block = append(append(left, ""), right...)
-		for i, line := range block {
-			block[i] = fitLine(line, min(helpItemWidth, cols), v.styles.base)
-		}
-	}
-
-	return v.centerBlock(block, cols, rows)
-}
-
-func (v *viewer) renderHelpColumn(sections []helpSection) []string {
-	var lines []string
-
-	for i, section := range sections {
+	for i, group := range groups {
 		if i > 0 {
 			lines = append(lines, "")
 		}
 
-		lines = append(lines, v.styles.helpKey.Render(section.title))
+		starts = append(starts, len(lines))
+		lines = append(lines, v.helpScopeHeader(group.scope))
+		lines = append(lines, v.helpGroupLines(group, widths)...)
+	}
 
-		for _, item := range section.items {
-			key := fitLine(v.styles.helpKey.Render(item.key), helpKeyWidth, v.styles.base)
-			indent := v.styles.spaces(helpItemIndent)
-			lines = append(lines, indent+key+v.styles.muted.Render(item.desc))
+	for i, line := range lines {
+		lines[i] = fitLine(line, width, v.styles.base)
+	}
+
+	return lines, starts
+}
+
+func (v *viewer) helpHint() string {
+	var hints []string
+
+	add := func(keys string, label string) {
+		if keys != "" {
+			hints = append(hints, v.styles.helpKey.Render(keys)+v.styles.dim.Render(" "+label))
 		}
+	}
+
+	first := func(scope keymap.Scope, action keymap.Action) string {
+		return v.keys.FirstBinding(scope, action)
+	}
+
+	add(
+		first(keymap.ScopeHelp, keymap.ActionHelpToggleUnbound),
+		"unbound ("+onOff(v.helpShowUnbound)+")",
+	)
+	add(
+		first(keymap.ScopeHelp, keymap.ActionHelpToggleActionNames),
+		"action names ("+onOff(v.helpShowActionNames)+")",
+	)
+
+	scroll := slices.DeleteFunc(
+		[]string{
+			first(keymap.ScopeOverlay, keymap.ActionScrollDown),
+			first(keymap.ScopeOverlay, keymap.ActionScrollUp),
+		},
+		func(key string) bool { return key == "" },
+	)
+	add(strings.Join(scroll, "/"), "scroll")
+	add(first(keymap.ScopeOverlay, keymap.ActionCloseOverlay), "close")
+
+	return strings.Join(hints, v.styles.dim.Render(" · "))
+}
+
+func onOff(on bool) string {
+	if on {
+		return "on"
+	}
+
+	return "off"
+}
+
+func (v *viewer) helpScopeHeader(scope keymap.Scope) string {
+	header := v.styles.helpKey.Render(keymap.ScopeTitle(scope))
+	if v.helpShowActionNames {
+		header += v.styles.dim.Render("  [keys." + string(scope) + "]")
+	}
+
+	return header
+}
+
+func (v *viewer) helpGroupLines(group helpGroup, widths helpWidths) []string {
+	if group.scope != keymap.ScopeViewer {
+		lines := make([]string, 0, len(group.rows))
+		for _, row := range group.rows {
+			lines = append(lines, v.helpRowLine(row, helpIndent, widths))
+		}
+
+		return lines
+	}
+
+	lines := []string{v.styles.spaces(helpIndent) + v.styles.muted.Render(helpMouseNote)}
+	category := ""
+
+	for _, row := range group.rows {
+		if row.category != category {
+			category = row.category
+			lines = append(lines, v.styles.spaces(helpIndent)+v.styles.dim.Render(category))
+		}
+
+		lines = append(lines, v.helpRowLine(row, helpRowIndent, widths))
 	}
 
 	return lines
 }
 
-func (v *viewer) infoCard(cols int, rows int) ([]string, image.Rectangle) {
+func (v *viewer) helpRowLine(row helpRow, indent int, widths helpWidths) string {
+	keyStyle, descStyle := v.styles.helpKey, v.styles.muted
+	if !row.bound {
+		keyStyle, descStyle = v.styles.dim, v.styles.dim
+	}
+
+	keys := fitLine(
+		keyStyle.Render(truncateRight(row.keys, widths.keys)),
+		widths.keys,
+		v.styles.base,
+	)
+	desc := fitLine(
+		descStyle.Render(truncateRight(row.desc, widths.desc)),
+		widths.desc,
+		v.styles.base,
+	)
+	line := v.styles.spaces(indent) + keys + v.styles.spaces(helpGap) + desc
+
+	if v.helpShowActionNames {
+		line += v.styles.spaces(helpGap) + v.styles.dim.Render(row.name)
+	}
+
+	return line
+}
+
+func (v *viewer) renderHelpLines(cols int, rows int) []string {
+	content, starts := v.helpContent(cols)
+	v.helpScopeLines = starts
+	v.overlayScroll = min(max(v.overlayScroll, 0), max(len(content)-rows, 0))
+	end := min(v.overlayScroll+rows, len(content))
+
+	return v.centerBlock(content[v.overlayScroll:end], cols, rows)
+}
+
+func (v *viewer) infoContent(cols int) []string {
 	content := []string{v.styles.helpKey.Render("Image Info")}
 	content = append(content, v.renderInfoRows(v.imageInfo(), cols)...)
 
@@ -207,7 +293,103 @@ func (v *viewer) infoCard(cols int, rows int) ([]string, image.Rectangle) {
 		}
 	}
 
-	return v.cardBox(content, cols, rows)
+	return content
+}
+
+func (v *viewer) infoCard(cols int, rows int) ([]string, image.Rectangle) {
+	content := v.infoContent(cols)
+	visible := max(rows-cardBorderRows, 0)
+	v.overlayScroll = min(max(v.overlayScroll, 0), max(len(content)-visible, 0))
+	end := min(v.overlayScroll+visible, len(content))
+
+	return v.cardBox(content[v.overlayScroll:end], maxLineWidth(content), cols, rows)
+}
+
+func maxLineWidth(lines []string) int {
+	width := 0
+	for _, line := range lines {
+		width = max(width, lipgloss.Width(line))
+	}
+
+	return width
+}
+
+func (v *viewer) overlayContentRows() int {
+	switch v.overlay {
+	case overlayHelp:
+		content, _ := v.helpContent(v.canvasCols())
+
+		return len(content)
+	case overlayInfo:
+		return len(v.infoContent(v.canvasCols()))
+	case overlayNone, overlayPicker:
+	}
+
+	return 0
+}
+
+func (v *viewer) overlayPageStep() int {
+	if v.overlay == overlayInfo {
+		return max(v.canvasRows()-cardBorderRows, 1)
+	}
+
+	return max(v.canvasRows(), 1)
+}
+
+func (v *viewer) overlayMaxScroll() int {
+	return max(v.overlayContentRows()-v.overlayPageStep(), 0)
+}
+
+func (v *viewer) clampOverlayScroll() {
+	v.overlayScroll = min(max(v.overlayScroll, 0), v.overlayMaxScroll())
+}
+
+func (v *viewer) scrollOverlayTo(offset int) tea.Cmd {
+	before := v.overlayScroll
+	v.overlayScroll = offset
+	v.clampOverlayScroll()
+
+	// The info card moves the image's visible strips along with it.
+	if v.overlay != overlayInfo || v.overlayScroll == before {
+		return nil
+	}
+
+	return v.emit(v.placeSequence())
+}
+
+func (v *viewer) scrollOverlay(delta int) tea.Cmd {
+	return v.scrollOverlayTo(v.overlayScroll + delta)
+}
+
+func (v *viewer) scrollOverlayToBottom() tea.Cmd {
+	return v.scrollOverlayTo(v.overlayMaxScroll())
+}
+
+func (v *viewer) jumpHelpScope(direction int) tea.Cmd {
+	if v.overlay != overlayHelp {
+		return nil
+	}
+
+	_, v.helpScopeLines = v.helpContent(v.canvasCols())
+	target := v.overlayScroll
+
+	if direction > 0 {
+		if next := slices.IndexFunc(v.helpScopeLines, func(line int) bool {
+			return line > v.overlayScroll
+		}); next >= 0 {
+			target = v.helpScopeLines[next]
+		}
+	} else {
+		for _, line := range slices.Backward(v.helpScopeLines) {
+			if line < v.overlayScroll {
+				target = line
+
+				break
+			}
+		}
+	}
+
+	return v.scrollOverlayTo(target)
 }
 
 func (v *viewer) renderInfoRows(infoRows []infoRow, cols int) []string {
@@ -287,24 +469,23 @@ func (v *viewer) viewLabel(tr media.Transform) string {
 }
 
 func (v *viewer) renderCard(content []string, cols int, rows int) []string {
-	card, _ := v.cardBox(content, cols, rows)
+	card, _ := v.cardBox(content, maxLineWidth(content), cols, rows)
 
 	return v.centerBlock(card, cols, rows)
 }
 
-func (v *viewer) cardBox(content []string, cols int, rows int) ([]string, image.Rectangle) {
+func (v *viewer) cardBox(
+	content []string,
+	natural int,
+	cols int,
+	rows int,
+) ([]string, image.Rectangle) {
 	if cols < cardChrome || rows < cardBorderRows {
 		return nil, image.Rectangle{}
 	}
 
 	visible := content[:min(len(content), max(rows-cardBorderRows, 0))]
-	inner := 0
-
-	for _, line := range visible {
-		inner = max(inner, lipgloss.Width(line))
-	}
-
-	inner = min(inner, max(cols-cardChrome, 0))
+	inner := min(natural, max(cols-cardChrome, 0))
 	horizontal := strings.Repeat("─", inner+cardPadding)
 	card := make([]string, 0, len(visible)+cardBorderRows)
 	card = append(card, v.styles.border.Render("┌"+horizontal+"┐"))
@@ -445,12 +626,4 @@ func positiveNumber(n int) string {
 	}
 
 	return strconv.Itoa(n)
-}
-
-func lineAt(lines []string, index int) string {
-	if index >= len(lines) {
-		return ""
-	}
-
-	return lines[index]
 }

@@ -10,6 +10,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 
 	"github.com/zigai/kiv/internal/config"
+	"github.com/zigai/kiv/internal/keymap"
 	"github.com/zigai/kiv/internal/kitty"
 	"github.com/zigai/kiv/internal/media"
 	"github.com/zigai/kiv/internal/sys"
@@ -229,17 +230,22 @@ type viewer struct {
 	watching    bool
 	listening   bool
 
-	overlay     overlay
-	picker      picker
-	keys        config.KeysConfig
-	viewerKeys  map[string]func(*viewer) tea.Cmd
-	overlayKeys map[string]func(*viewer) tea.Cmd
-	trashTarget string // path awaiting trash confirmation
-	dragging    bool
-	dragLastX   int
-	dragLastY   int
-	statusText  string
-	statusSeq   int
+	overlay             overlay
+	picker              picker
+	keys                *keymap.Keymap
+	matcher             *keymap.Matcher
+	overlayScroll       int
+	helpShowUnbound     bool
+	helpShowActionNames bool
+	helpScopeLines      []int
+	prevIndex           int
+	suppressOutput      bool
+	trashTarget         string // path awaiting trash confirmation
+	dragging            bool
+	dragLastX           int
+	dragLastY           int
+	statusText          string
+	statusSeq           int
 }
 
 func (o overlay) hidesImage() bool {
@@ -261,10 +267,7 @@ func NewModel(ctx context.Context, opts Options) Model {
 
 	sessionCtx, cancel := context.WithCancel(ctx)
 
-	keys := config.DefaultKeys()
-	if opts.Keys != nil {
-		keys = *opts.Keys
-	}
+	keys := compileKeys(opts.Keys)
 
 	theme := config.DefaultTheme()
 	if opts.Theme != nil {
@@ -328,13 +331,13 @@ func NewModel(ctx context.Context, opts Options) Model {
 			maxUploadBytes: opts.MaxUploadBytes,
 			shared:         &sharedPixels{paths: make(map[string]struct{})},
 		},
-		renders:     make(map[renderTarget]struct{}),
-		uploads:     make(map[uploadKey]*gpuUpload),
-		watcher:     opts.Watcher,
-		keys:        keys,
-		overlayKeys: buildOverlayKeys(keys),
+		renders:   make(map[renderTarget]struct{}),
+		uploads:   make(map[uploadKey]*gpuUpload),
+		watcher:   opts.Watcher,
+		keys:      keys,
+		matcher:   keymap.NewMatcher(keys),
+		prevIndex: -1,
 	}
-	v.viewerKeys = v.buildViewerKeys() //nolint:contextcheck // The model holds its session context.
 	v.applyDefaults()
 
 	if opts.Width > 0 && opts.Height > 0 {
@@ -387,6 +390,10 @@ func (m Model) View() tea.View {
 
 // MarkedPaths returns the marked images in gallery order.
 func (m Model) MarkedPaths() []string {
+	if m.viewer.suppressOutput {
+		return nil
+	}
+
 	var marked []string
 
 	for _, path := range m.viewer.paths {
@@ -416,6 +423,19 @@ func (m Model) Close() {
 	m.viewer.cancel()
 	m.viewer.closeWatcher()
 	m.viewer.encoder.shared.close()
+}
+
+func compileKeys(cfg *config.KeysConfig) *keymap.Keymap {
+	if cfg == nil {
+		return keymap.Default()
+	}
+
+	km, err := cfg.Compile()
+	if err != nil {
+		panic("invalid keys config: " + err.Error())
+	}
+
+	return km
 }
 
 func positiveOr(value float64, fallback float64) float64 {

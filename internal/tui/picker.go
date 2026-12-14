@@ -10,6 +10,8 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
+
+	"github.com/zigai/kiv/internal/keymap"
 )
 
 const (
@@ -75,8 +77,18 @@ func (p *picker) eraseWord() {
 	p.setQuery(strings.TrimRightFunc(rest, func(r rune) bool { return !unicode.IsSpace(r) }))
 }
 
+func (p *picker) insertText(text string) {
+	p.setQuery(p.query + text)
+}
+
 func (p *picker) move(delta int) {
 	p.cursor = max(min(p.cursor+delta, len(p.matches)-1), 0)
+}
+
+func (p *picker) wrap(delta int) {
+	if count := len(p.matches); count > 0 {
+		p.cursor = (p.cursor + delta + count) % count
+	}
 }
 
 func (v *viewer) openPicker() tea.Cmd {
@@ -85,35 +97,6 @@ func (v *viewer) openPicker() tea.Cmd {
 	v.picker.move(v.index)
 
 	return v.openOverlay(overlayPicker)
-}
-
-func (v *viewer) handlePickerKey(msg tea.KeyPressMsg) tea.Cmd {
-	switch msg.String() {
-	case "esc":
-		return v.closeOverlay()
-	case "enter":
-		return v.acceptPick()
-	case "up", "ctrl+p":
-		v.picker.move(-1)
-	case "down", "ctrl+n":
-		v.picker.move(1)
-	case "ctrl+u":
-		v.picker.setQuery("")
-	case "ctrl+w":
-		v.picker.eraseWord()
-	case "ctrl+d":
-		if v.picker.query == "" {
-			return v.closeOverlay()
-		}
-	case "backspace":
-		v.picker.eraseRune()
-	default:
-		if msg.Text != "" {
-			v.picker.setQuery(v.picker.query + msg.Text)
-		}
-	}
-
-	return nil
 }
 
 func (v *viewer) acceptPick() tea.Cmd {
@@ -127,8 +110,36 @@ func (v *viewer) acceptPick() tea.Cmd {
 	return tea.Batch(closed, v.jumpTo(target))
 }
 
+func (v *viewer) acceptPickKeepOpen() tea.Cmd {
+	if len(v.picker.matches) == 0 {
+		return nil
+	}
+
+	return v.jumpTo(v.picker.matches[v.picker.cursor])
+}
+
+func (v *viewer) toggleMarkOfMatch() {
+	if len(v.picker.matches) > 0 {
+		v.toggleMarkOf(v.paths[v.picker.matches[v.picker.cursor]])
+	}
+}
+
+func (v *viewer) pickerPageRows() int {
+	hints := v.pickerHints(len(v.paths), pickerInnerWidth(v.canvasCols()))
+
+	return v.pickerListRows(v.canvasRows(), 1+len(hints))
+}
+
+func (v *viewer) pickerListRows(rows int, headerRows int) int {
+	return min(len(v.paths), pickerMaxRows, max(rows-cardBorderRows-headerRows, 1))
+}
+
+func pickerInnerWidth(cols int) int {
+	return max(min(cols-cardChrome, pickerMaxWidth), 1)
+}
+
 func (v *viewer) renderPickerLines(cols int, rows int) []string {
-	inner := max(min(cols-cardChrome, pickerMaxWidth), 1)
+	inner := pickerInnerWidth(cols)
 
 	cursor := v.styles.bright.Render("█")
 	prompt := v.styles.helpKey.Render("/ ")
@@ -138,11 +149,11 @@ func (v *viewer) renderPickerLines(cols int, rows int) []string {
 	content := make([]string, 0, 1+len(v.paths))
 	content = append(content, fitLine(prompt+query+cursor, inner, v.styles.base))
 
-	for _, hint := range pickerHints(len(v.paths), inner) {
+	for _, hint := range v.pickerHints(len(v.paths), inner) {
 		content = append(content, v.styles.dim.Render(hint))
 	}
 
-	listRows := min(len(v.paths), pickerMaxRows, max(rows-cardBorderRows-len(content), 1))
+	listRows := v.pickerListRows(rows, len(content))
 	content = append(content, v.renderMatches(listRows, inner)...)
 
 	return v.renderCard(content, cols, rows)
@@ -191,15 +202,56 @@ func (v *viewer) matchLabel(index int, inner int) string {
 	return current + marked + " " + position + truncateLeft(v.picker.names[index], budget)
 }
 
-func pickerHints(count int, width int) []string {
+func (v *viewer) pickerHints(count int, width int) []string {
 	typing := fmt.Sprintf("type index (1-%d) or filter filename", count)
-	keys := "↑/↓ select · enter jump · esc close"
+
+	keys := v.pickerKeyHints()
+	if keys == "" {
+		return []string{truncateRight(typing, width)}
+	}
 
 	if joined := typing + " · " + keys; lipgloss.Width(joined) <= width {
 		return []string{joined}
 	}
 
 	return []string{truncateRight(typing, width), truncateRight(keys, width)}
+}
+
+func (v *viewer) pickerKeyHints() string {
+	first := func(action keymap.Action) string {
+		return hintKeyLabel(v.keys.FirstBinding(keymap.ScopePicker, action))
+	}
+
+	var parts []string
+
+	moves := slices.DeleteFunc(
+		[]string{first(keymap.ActionPickerMoveUp), first(keymap.ActionPickerMoveDown)},
+		func(label string) bool { return label == "" },
+	)
+	if len(moves) > 0 {
+		parts = append(parts, strings.Join(moves, "/")+" select")
+	}
+
+	if key := first(keymap.ActionPickerAccept); key != "" {
+		parts = append(parts, key+" jump")
+	}
+
+	if key := first(keymap.ActionPickerCancel); key != "" {
+		parts = append(parts, key+" close")
+	}
+
+	return strings.Join(parts, " · ")
+}
+
+func hintKeyLabel(binding string) string {
+	switch binding {
+	case "up":
+		return "↑"
+	case "down":
+		return "↓"
+	default:
+		return binding
+	}
 }
 
 func relativeNames(paths []string) []string {

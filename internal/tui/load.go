@@ -311,6 +311,7 @@ func (v *viewer) handleSiblingsLoaded(msg siblingsLoadedMsg) tea.Cmd {
 
 	v.paths = msg.paths
 	v.index = index
+	v.prevIndex = -1
 	v.compareIndex = defaultCompareIndex(index, len(v.paths))
 	v.compareSet = v.startCompare
 

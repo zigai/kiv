@@ -11,6 +11,7 @@ import (
 
 	"github.com/zigai/strata"
 
+	"github.com/zigai/kiv/internal/keymap"
 	"github.com/zigai/kiv/internal/kitty"
 	"github.com/zigai/kiv/internal/media"
 )
@@ -34,9 +35,6 @@ const (
 )
 
 var (
-	errBlankKey     = errors.New("key binding must not be empty")
-	errReservedKey  = errors.New("key is reserved")
-	errDuplicateKey = errors.New("key already bound")
 	errInvalidColor = errors.New("invalid color: want #RGB, #RRGGBB, or 0-255")
 	errTerminalOnly = errors.New(`"terminal" is only allowed for theme.bg`)
 	errNotFinite    = errors.New("must be a finite number")
@@ -94,53 +92,15 @@ type ThemeConfig struct {
 	AccentFG string `toml:"accent_fg"`
 }
 
+//nolint:recvcheck // SetDefaults must mutate; ToMap and Compile are read-only and keep value receivers
 type KeysConfig struct {
-	ZoomIn           []string `toml:"zoom_in"`
-	ZoomOut          []string `toml:"zoom_out"`
-	Fit              []string `toml:"fit"`
-	FitWidth         []string `toml:"fit_width"`
-	FitHeight        []string `toml:"fit_height"`
-	Native           []string `toml:"native"`
-	PanLeft          []string `toml:"pan_left"`
-	PanRight         []string `toml:"pan_right"`
-	PanUp            []string `toml:"pan_up"`
-	PanDown          []string `toml:"pan_down"`
-	FinePanLeft      []string `toml:"fine_pan_left"`
-	FinePanRight     []string `toml:"fine_pan_right"`
-	FinePanUp        []string `toml:"fine_pan_up"`
-	FinePanDown      []string `toml:"fine_pan_down"`
-	NextImage        []string `toml:"next_image"`
-	PrevImage        []string `toml:"prev_image"`
-	FirstImage       []string `toml:"first_image"`
-	LastImage        []string `toml:"last_image"`
-	SetAnchor        []string `toml:"set_anchor"`
-	Compare          []string `toml:"compare"`
-	CycleBG          []string `toml:"cycle_bg"`
-	RotateCW         []string `toml:"rotate_cw"`
-	RotateCCW        []string `toml:"rotate_ccw"`
-	FlipH            []string `toml:"flip_h"`
-	FlipV            []string `toml:"flip_v"`
-	TogglePlay       []string `toml:"toggle_play"`
-	PrevFrame        []string `toml:"prev_frame"`
-	NextFrame        []string `toml:"next_frame"`
-	Borderless       []string `toml:"borderless"`
-	Reload           []string `toml:"reload"`
-	Watch            []string `toml:"watch"`
-	Mark             []string `toml:"mark"`
-	Trash            []string `toml:"trash"`
-	CopyPath         []string `toml:"copy_path"`
-	CopyImage        []string `toml:"copy_image"`
-	OpenExternal     []string `toml:"open_external"`
-	OpenExternalQuit []string `toml:"open_external_quit"`
-	Help             []string `toml:"help"`
-	Info             []string `toml:"info"`
-	Jump             []string `toml:"jump"`
-	Quit             []string `toml:"quit"`
-}
-
-type KeyBinding struct {
-	Name string
-	Keys []string
+	Global  map[string][]string `toml:"global"`
+	Viewer  map[string][]string `toml:"viewer"`
+	Overlay map[string][]string `toml:"overlay"`
+	Help    map[string][]string `toml:"help"`
+	Info    map[string][]string `toml:"info"`
+	Picker  map[string][]string `toml:"picker"`
+	Confirm map[string][]string `toml:"confirm"`
 }
 
 func Default() Config {
@@ -202,93 +162,40 @@ func (c *Config) SetDefaults() {
 }
 
 func (k *KeysConfig) SetDefaults() {
-	k.ZoomIn = []string{"+", "=", "z"}
-	k.ZoomOut = []string{"-", "_"}
-	k.Fit = []string{"0", "f"}
-	k.FitWidth = []string{"w"}
-	k.FitHeight = []string{"e"}
-	k.Native = []string{"1"}
-	k.PanLeft = []string{"left", "h"}
-	k.PanRight = []string{"right", "l"}
-	k.PanUp = []string{"up", "k"}
-	k.PanDown = []string{"down", "j"}
-	k.FinePanLeft = []string{"H", "shift+left"}
-	k.FinePanRight = []string{"L", "shift+right"}
-	k.FinePanUp = []string{"K", "shift+up"}
-	k.FinePanDown = []string{"J", "shift+down"}
-	k.NextImage = []string{"]", "n", "pgdown"}
-	k.PrevImage = []string{"[", "p", "pgup"}
-	k.FirstImage = []string{"g", "home"}
-	k.LastImage = []string{"G", "end"}
-	k.SetAnchor = []string{"m"}
-	k.Compare = []string{"space", "b"}
-	k.CycleBG = []string{"t"}
-	k.RotateCW = []string{"r"}
-	k.RotateCCW = []string{"R"}
-	k.FlipH = []string{"x"}
-	k.FlipV = []string{"X"}
-	k.TogglePlay = []string{"a"}
-	k.PrevFrame = []string{","}
-	k.NextFrame = []string{"."}
-	k.Borderless = []string{"tab"}
-	k.Reload = []string{"ctrl+r"}
-	k.Watch = []string{"W"}
-	k.Mark = []string{"s", "*"}
-	k.Trash = []string{"d", "delete"}
-	k.CopyPath = []string{"y"}
-	k.CopyImage = []string{"Y"}
-	k.OpenExternal = []string{"o"}
-	k.OpenExternalQuit = []string{"O"}
-	k.Help = []string{"?"}
-	k.Info = []string{"i"}
-	k.Jump = []string{"/"}
-	k.Quit = []string{"q"}
+	defaults := keymap.DefaultBindings()
+	k.Global = defaults[keymap.ScopeGlobal]
+	k.Viewer = defaults[keymap.ScopeViewer]
+	k.Overlay = defaults[keymap.ScopeOverlay]
+	k.Help = defaults[keymap.ScopeHelp]
+	k.Info = defaults[keymap.ScopeInfo]
+	k.Picker = defaults[keymap.ScopePicker]
+	k.Confirm = defaults[keymap.ScopeConfirm]
 }
 
-func (k *KeysConfig) Bindings() []KeyBinding {
-	return []KeyBinding{
-		{Name: "zoom_in", Keys: k.ZoomIn},
-		{Name: "zoom_out", Keys: k.ZoomOut},
-		{Name: "fit", Keys: k.Fit},
-		{Name: "fit_width", Keys: k.FitWidth},
-		{Name: "fit_height", Keys: k.FitHeight},
-		{Name: "native", Keys: k.Native},
-		{Name: "pan_left", Keys: k.PanLeft},
-		{Name: "pan_right", Keys: k.PanRight},
-		{Name: "pan_up", Keys: k.PanUp},
-		{Name: "pan_down", Keys: k.PanDown},
-		{Name: "fine_pan_left", Keys: k.FinePanLeft},
-		{Name: "fine_pan_right", Keys: k.FinePanRight},
-		{Name: "fine_pan_up", Keys: k.FinePanUp},
-		{Name: "fine_pan_down", Keys: k.FinePanDown},
-		{Name: "next_image", Keys: k.NextImage},
-		{Name: "prev_image", Keys: k.PrevImage},
-		{Name: "first_image", Keys: k.FirstImage},
-		{Name: "last_image", Keys: k.LastImage},
-		{Name: "set_anchor", Keys: k.SetAnchor},
-		{Name: "compare", Keys: k.Compare},
-		{Name: "cycle_bg", Keys: k.CycleBG},
-		{Name: "rotate_cw", Keys: k.RotateCW},
-		{Name: "rotate_ccw", Keys: k.RotateCCW},
-		{Name: "flip_h", Keys: k.FlipH},
-		{Name: "flip_v", Keys: k.FlipV},
-		{Name: "toggle_play", Keys: k.TogglePlay},
-		{Name: "prev_frame", Keys: k.PrevFrame},
-		{Name: "next_frame", Keys: k.NextFrame},
-		{Name: "borderless", Keys: k.Borderless},
-		{Name: "reload", Keys: k.Reload},
-		{Name: "watch", Keys: k.Watch},
-		{Name: "mark", Keys: k.Mark},
-		{Name: "trash", Keys: k.Trash},
-		{Name: "copy_path", Keys: k.CopyPath},
-		{Name: "copy_image", Keys: k.CopyImage},
-		{Name: "open_external", Keys: k.OpenExternal},
-		{Name: "open_external_quit", Keys: k.OpenExternalQuit},
-		{Name: "help", Keys: k.Help},
-		{Name: "info", Keys: k.Info},
-		{Name: "jump", Keys: k.Jump},
-		{Name: "quit", Keys: k.Quit},
+func (k KeysConfig) ToMap() map[keymap.Scope]map[string][]string {
+	return map[keymap.Scope]map[string][]string{
+		keymap.ScopeGlobal:  k.Global,
+		keymap.ScopeViewer:  k.Viewer,
+		keymap.ScopeOverlay: k.Overlay,
+		keymap.ScopeHelp:    k.Help,
+		keymap.ScopeInfo:    k.Info,
+		keymap.ScopePicker:  k.Picker,
+		keymap.ScopeConfirm: k.Confirm,
 	}
+}
+
+func (k KeysConfig) Compile() (*keymap.Keymap, error) {
+	km, verrs := keymap.Compile(k.ToMap())
+	if len(verrs) > 0 {
+		errs := make([]error, len(verrs))
+		for i, e := range verrs {
+			errs[i] = e
+		}
+
+		return nil, fmt.Errorf("compile keymap: %w", errors.Join(errs...))
+	}
+
+	return km, nil
 }
 
 func (c *Config) ValidateWith(meta *strata.Metadata) error {
@@ -438,47 +345,50 @@ func isDigits(s string) bool {
 }
 
 func validateKeys(keys KeysConfig, meta *strata.Metadata) []error {
-	var errs []error
+	_, verrs := keymap.Compile(keys.ToMap())
 
-	seen := make(map[string]string)
+	errs := make([]error, 0, len(verrs))
 
-	for _, binding := range keys.Bindings() {
-		configKey := "keys." + binding.Name
-		for _, raw := range binding.Keys {
-			key := strings.TrimSpace(raw)
-			if key == "" {
-				errs = append(errs, wrapMetaError(meta, configKey, errBlankKey))
+	for _, e := range verrs {
+		e = attributeConflict(e, meta)
 
-				continue
-			}
-
-			if key == "ctrl+c" || key == "esc" {
-				errs = append(
-					errs,
-					wrapMetaError(meta, configKey, fmt.Errorf("%w: %q", errReservedKey, key)),
-				)
-
-				continue
-			}
-
-			if owner, ok := seen[key]; ok {
-				errs = append(
-					errs,
-					wrapMetaError(
-						meta,
-						configKey,
-						fmt.Errorf("%w: %q (also bound to %s)", errDuplicateKey, key, owner),
-					),
-				)
-
-				continue
-			}
-
-			seen[key] = binding.Name
+		configKey := strataKey("keys", string(e.Scope))
+		if e.Action != "" {
+			configKey = strataKey("keys", string(e.Scope), e.Action)
 		}
+
+		errs = append(errs, wrapMetaError(meta, configKey, e.Err))
 	}
 
 	return errs
+}
+
+func attributeConflict(e keymap.ValidationError, meta *strata.Metadata) keymap.ValidationError {
+	if meta == nil || e.ConflictWith == "" || e.ConflictWith == e.Action {
+		return e
+	}
+
+	actionOrigin, actionOK := meta.Where(strataKey("keys", string(e.Scope), e.Action))
+	otherOrigin, otherOK := meta.Where(strataKey("keys", string(e.Scope), e.ConflictWith))
+
+	actionIsDefault := !actionOK || actionOrigin.Source == strata.SourceDefault
+	otherFromLayer := otherOK && otherOrigin.Source != strata.SourceDefault
+
+	if actionIsDefault && otherFromLayer {
+		return e.FlipConflict()
+	}
+
+	return e
+}
+
+func strataKey(tokens ...string) string {
+	escaped := make([]string, len(tokens))
+	for i, token := range tokens {
+		token = strings.ReplaceAll(token, `\`, `\\`)
+		escaped[i] = strings.ReplaceAll(token, `.`, `\.`)
+	}
+
+	return strings.Join(escaped, ".")
 }
 
 func wrapMetaError(meta *strata.Metadata, key string, err error) error {

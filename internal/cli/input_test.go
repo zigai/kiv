@@ -12,8 +12,7 @@ import (
 	"github.com/zigai/kiv/internal/tui"
 )
 
-// The keys bound in internal/tui: viewerKeys, handleOverlayKey, and
-// handlePickerKey.
+// The text keys bound by default in internal/keymap.
 var boundTextKeys = []string{
 	"+", "=", "z", "-", "_", "0", "f", "w", "e", "1", "h", "l", "k", "j",
 	"H", "L", "K", "J", "]", "n", "[", "p", "g", "G", "m", "b", "t", "r",

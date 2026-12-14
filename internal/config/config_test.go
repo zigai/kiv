@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -11,6 +12,7 @@ import (
 	"github.com/zigai/strata"
 
 	"github.com/zigai/kiv/internal/config"
+	"github.com/zigai/kiv/internal/keymap"
 )
 
 func isolateXDG(t *testing.T) string {
@@ -29,11 +31,6 @@ func TestLoadDefaultsWhenNoFilesExist(t *testing.T) {
 	cfg, err := config.Load(config.LoadOptions{})
 	if err != nil {
 		t.Fatalf("Load() error = %v", err)
-	}
-
-	want := config.Default()
-	if !slices.Equal(cfg.Keys.Quit, want.Keys.Quit) {
-		t.Fatalf("keys.quit = %v, want %v", cfg.Keys.Quit, want.Keys.Quit)
 	}
 
 	wantViewer := config.ViewerConfig{
@@ -84,8 +81,36 @@ func TestLoadDefaultsWhenNoFilesExist(t *testing.T) {
 		t.Fatalf("theme = %+v, want %+v", cfg.Theme, wantTheme)
 	}
 
-	if !slices.Equal(cfg.Keys.ZoomIn, []string{"+", "=", "z"}) {
-		t.Fatalf("keys.zoom_in = %v, want defaults", cfg.Keys.ZoomIn)
+	assertKeys(t, "keys.global.quit", cfg.Keys.Global["quit"], []string{"ctrl+c"})
+	assertKeys(t, "keys.viewer.quit", cfg.Keys.Viewer["quit"], []string{"q", "esc"})
+	assertKeys(t, "keys.viewer.zoom_in", cfg.Keys.Viewer["zoom_in"], []string{"+", "=", "z"})
+	assertKeys(t, "keys.picker.accept", cfg.Keys.Picker["accept"], []string{"enter"})
+	assertKeys(t, "keys.confirm.confirm", cfg.Keys.Confirm["confirm"], []string{"y", "Y"})
+
+	panLeft, ok := cfg.Keys.Viewer["pan_left"]
+	if !ok || panLeft == nil || len(panLeft) != 0 {
+		t.Fatalf("keys.viewer.pan_left = %#v, want empty non-nil slice", panLeft)
+	}
+
+	if _, err := cfg.Keys.Compile(); err != nil {
+		t.Fatalf("Keys.Compile() error = %v", err)
+	}
+}
+
+func TestKeysConfigToMapToleratesNilScopes(t *testing.T) {
+	var keys config.KeysConfig
+
+	if got := keys.ToMap(); len(got) != len(keymap.AllScopes()) {
+		t.Fatalf("ToMap() has %d scopes, want %d", len(got), len(keymap.AllScopes()))
+	}
+
+	km, err := keys.Compile()
+	if err != nil {
+		t.Fatalf("Compile() of empty keys error = %v", err)
+	}
+
+	if km == nil {
+		t.Fatal("Compile() of empty keys returned nil keymap")
 	}
 }
 
@@ -109,10 +134,25 @@ opener = ["feh", "--fullscreen"]
 accent = "#112233"
 accent_fg = "15"
 
-[keys]
-quit = ["Q"]
+[keys.global]
+quit = []
+
+[keys.viewer]
+quit = ["q"]
+first_image = ["g g", "home"]
+pan_edge_top = ["t"]
+cycle_bg = []
 trash = []
-cycle_bg = ["B"]
+
+[keys.overlay]
+quit = []
+close_overlay = ["q"]
+
+[keys.picker]
+cancel = ["ctrl+c", "esc"]
+
+[keys.confirm]
+confirm = ["enter"]
 `)
 
 	cfg, err := config.Load(config.LoadOptions{})
@@ -148,20 +188,37 @@ cycle_bg = ["B"]
 		t.Fatalf("unexpected theme: %+v", cfg.Theme)
 	}
 
-	if !slices.Equal(cfg.Keys.Quit, []string{"Q"}) {
-		t.Fatalf("keys.quit = %v, want [Q]", cfg.Keys.Quit)
-	}
+	assertKeys(t, "keys.global.quit", cfg.Keys.Global["quit"], []string{})
+	assertKeys(t, "keys.viewer.quit", cfg.Keys.Viewer["quit"], []string{"q"})
+	assertKeys(
+		t,
+		"keys.viewer.first_image",
+		cfg.Keys.Viewer["first_image"],
+		[]string{"g g", "home"},
+	)
+	assertKeys(t, "keys.viewer.pan_edge_top", cfg.Keys.Viewer["pan_edge_top"], []string{"t"})
+	assertKeys(t, "keys.viewer.cycle_bg", cfg.Keys.Viewer["cycle_bg"], []string{})
+	assertKeys(t, "keys.viewer.trash", cfg.Keys.Viewer["trash"], []string{})
+	assertKeys(t, "keys.overlay.close_overlay", cfg.Keys.Overlay["close_overlay"], []string{"q"})
+	assertKeys(t, "keys.picker.cancel", cfg.Keys.Picker["cancel"], []string{"ctrl+c", "esc"})
+	assertKeys(t, "keys.confirm.confirm", cfg.Keys.Confirm["confirm"], []string{"enter"})
 
-	if len(cfg.Keys.Trash) != 0 {
-		t.Fatalf("keys.trash = %v, want empty (unbound)", cfg.Keys.Trash)
-	}
+	assertKeys(t, "keys.viewer.zoom_in", cfg.Keys.Viewer["zoom_in"], []string{"+", "=", "z"})
+	assertKeys(t, "keys.viewer.reload", cfg.Keys.Viewer["reload"], []string{"ctrl+r"})
+	assertKeys(t, "keys.overlay.toggle_help", cfg.Keys.Overlay["toggle_help"], []string{"?"})
+	assertKeys(t, "keys.overlay.quit", cfg.Keys.Overlay["quit"], []string{})
+	assertKeys(
+		t,
+		"keys.overlay.scroll_down",
+		cfg.Keys.Overlay["scroll_down"],
+		[]string{"down", "j"},
+	)
+	assertKeys(t, "keys.picker.accept", cfg.Keys.Picker["accept"], []string{"enter"})
+	assertKeys(t, "keys.confirm.cancel", cfg.Keys.Confirm["cancel"], []string{"n", "N", "esc"})
+	assertKeys(t, "keys.help.toggle_unbound", cfg.Keys.Help["toggle_unbound"], []string{"u"})
 
-	if !slices.Equal(cfg.Keys.CycleBG, []string{"B"}) {
-		t.Fatalf("keys.cycle_bg = %v, want [B]", cfg.Keys.CycleBG)
-	}
-
-	if !slices.Equal(cfg.Keys.ZoomIn, []string{"+", "=", "z"}) {
-		t.Fatalf("keys.zoom_in = %v, want defaults", cfg.Keys.ZoomIn)
+	if _, err := cfg.Keys.Compile(); err != nil {
+		t.Fatalf("Keys.Compile() error = %v", err)
 	}
 }
 
@@ -239,7 +296,12 @@ func TestInit(t *testing.T) {
 			t.Fatalf("read template: %v", err)
 		}
 
-		for _, section := range []string{"[viewer]", "[gallery]", "[actions]", "[theme]", "[keys]"} {
+		sections := []string{
+			"[viewer]", "[gallery]", "[actions]", "[theme]",
+			"[keys.global]", "[keys.viewer]", "[keys.overlay]", "[keys.help]",
+			"[keys.info]", "[keys.picker]", "[keys.confirm]",
+		}
+		for _, section := range sections {
 			if !strings.Contains(string(data), section) {
 				t.Fatalf("template lacks %s:\n%s", section, data)
 			}
@@ -250,11 +312,14 @@ func TestInit(t *testing.T) {
 			t.Fatalf("Load() of generated template error = %v", err)
 		}
 
+		if !strings.Contains(string(data), "pan_left = []") {
+			t.Fatalf("template lacks unbound actions:\n%s", data)
+		}
+
 		want2 := config.Default()
 		if cfg.Viewer != want2.Viewer || cfg.Gallery != want2.Gallery ||
 			cfg.Theme != want2.Theme || cfg.Actions.ConfirmTrash != want2.Actions.ConfirmTrash ||
-			len(cfg.Actions.Opener) != 0 ||
-			!slices.Equal(cfg.Keys.Quit, want2.Keys.Quit) {
+			len(cfg.Actions.Opener) != 0 || !reflect.DeepEqual(cfg.Keys, want2.Keys) {
 			t.Fatalf("generated template does not load back to defaults: %+v", cfg)
 		}
 	})
@@ -318,9 +383,38 @@ func TestLoadRejectsInvalidConfigs(t *testing.T) {
 			checkIs: strata.ErrUnknownKey,
 		},
 		{
-			name:    "unknown keys key",
-			content: "[keys]\nzoon_in = [\"+\"]\n",
+			name:    "unknown keys scope",
+			content: "[keys.bogus]\nquit = [\"q\"]\n",
 			checkIs: strata.ErrUnknownKey,
+		},
+		{
+			name:    "flat keys action",
+			content: "[keys]\nzoom_in = [\"+\"]\n",
+			checkIs: strata.ErrUnknownKey,
+		},
+		{
+			name:    "unknown action in scope",
+			content: "[keys.viewer]\nzoon_in = [\"+\"]\n",
+			wantErr: "did you mean \"zoom_in\"",
+			checkIs: keymap.ErrUnknownAction,
+		},
+		{
+			name:    "action from another scope",
+			content: "[keys.picker]\nzoom_in = [\"+\"]\n",
+			wantErr: "keys.picker.zoom_in",
+			checkIs: keymap.ErrUnknownAction,
+		},
+		{
+			name:    "prefix conflict",
+			content: "[keys.viewer]\nfirst_image = [\"g g\"]\nlast_image = [\"g\"]\n",
+			wantErr: "keys.viewer",
+			checkIs: keymap.ErrPrefixConflict,
+		},
+		{
+			name:    "invalid key syntax",
+			content: "[keys.viewer]\nquit = [\"ctr+q\"]\n",
+			wantErr: "keys.viewer.quit",
+			checkIs: keymap.ErrInvalidKey,
 		},
 		{name: "invalid bg", content: "[viewer]\nbg = \"neon\"\n", wantErr: "viewer.bg"},
 		{
@@ -411,16 +505,16 @@ func TestLoadRejectsInvalidConfigs(t *testing.T) {
 		},
 		{
 			name:    "duplicate key binding",
-			content: "[keys]\nquit = [\"+\"]\n",
-			wantErr: "already bound",
+			content: "[keys.viewer]\nquit = [\"+\"]\n",
+			wantErr: "keys.viewer.quit",
+			checkIs: keymap.ErrDuplicateBinding,
 		},
 		{
 			name:    "blank key binding",
-			content: "[keys]\nquit = [\"   \"]\n",
-			wantErr: "must not be empty",
+			content: "[keys.viewer]\nquit = [\"   \"]\n",
+			wantErr: "keys.viewer.quit",
+			checkIs: keymap.ErrBlankBinding,
 		},
-		{name: "reserved ctrl+c", content: "[keys]\nquit = [\"ctrl+c\"]\n", wantErr: "reserved"},
-		{name: "reserved esc", content: "[keys]\nquit = [\"esc\"]\n", wantErr: "reserved"},
 	}
 
 	for _, tt := range tests {
@@ -476,12 +570,99 @@ func TestLoadAcceptsValidThemeColors(t *testing.T) {
 	}
 }
 
+func TestLoadAcceptsSameKeyInDifferentScopes(t *testing.T) {
+	tests := []struct {
+		name    string
+		content string
+	}{
+		{
+			name:    "viewer and overlay",
+			content: "[keys.viewer]\nquit = [\"q\"]\n\n[keys.overlay]\nquit = []\nclose_overlay = [\"q\"]\n",
+		},
+		{name: "picker ctrl+c", content: "[keys.picker]\ncancel = [\"ctrl+c\"]\n"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			isolateXDG(t)
+
+			path := filepath.Join(t.TempDir(), "ok.toml")
+			writeConfig(t, path, tt.content)
+
+			if _, err := config.Load(config.LoadOptions{Path: path, NoConfig: true}); err != nil {
+				t.Fatalf("Load() error = %v", err)
+			}
+		})
+	}
+}
+
+func TestLoadKeyErrorProvenance(t *testing.T) {
+	tests := []struct {
+		name      string
+		content   string
+		checkIs   error
+		wantParts []string
+	}{
+		{
+			name:      "duplicate blames user file instead of default",
+			content:   "[keys.viewer]\nquit = [\"+\"]\n",
+			checkIs:   keymap.ErrDuplicateBinding,
+			wantParts: []string{"keys.viewer.quit", "bad.toml", "zoom_in"},
+		},
+		{
+			name:      "prefix conflict blames user file instead of default",
+			content:   "[keys.viewer]\nquit = [\"g g\"]\n",
+			checkIs:   keymap.ErrPrefixConflict,
+			wantParts: []string{"keys.viewer.quit", "bad.toml", "first_image"},
+		},
+		{
+			name:      "dotted unknown action preserves file origin",
+			content:   "[keys.viewer]\n\"pan.left\" = [\"h\"]\n",
+			checkIs:   keymap.ErrUnknownAction,
+			wantParts: []string{"bad.toml", "pan.left"},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			isolateXDG(t)
+
+			path := filepath.Join(t.TempDir(), "bad.toml")
+			writeConfig(t, path, tt.content)
+
+			_, err := config.Load(config.LoadOptions{Path: path, NoConfig: true})
+			if err == nil {
+				t.Fatal("Load() succeeded, want error")
+			}
+
+			if !errors.Is(err, tt.checkIs) {
+				t.Fatalf("error = %v, want errors.Is(_, %v)", err, tt.checkIs)
+			}
+
+			msg := err.Error()
+			for _, part := range tt.wantParts {
+				if !strings.Contains(msg, part) {
+					t.Errorf("error %q missing %q", msg, part)
+				}
+			}
+		})
+	}
+}
+
 func TestLoadRejectsMissingExplicitPath(t *testing.T) {
 	isolateXDG(t)
 
 	_, err := config.Load(config.LoadOptions{Path: filepath.Join(t.TempDir(), "nope.toml")})
 	if err == nil {
 		t.Fatal("Load() succeeded for missing explicit path, want error")
+	}
+}
+
+func assertKeys(t *testing.T, name string, got []string, want []string) {
+	t.Helper()
+
+	if !slices.Equal(got, want) {
+		t.Fatalf("%s = %v, want %v", name, got, want)
 	}
 }
 

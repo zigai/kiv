@@ -92,14 +92,16 @@ func (v *viewer) handleAnimTick(msg animTickMsg) tea.Cmd {
 }
 
 func (v *viewer) togglePlayback() tea.Cmd {
-	if !v.animated() {
-		return nil
+	if v.animPlaying {
+		return v.pause()
 	}
 
-	if v.animPlaying {
-		v.animPlaying = false
+	return v.play()
+}
 
-		return tea.Batch(v.scheduleFrame(), v.setStatus("paused"))
+func (v *viewer) play() tea.Cmd {
+	if !v.animated() || v.animPlaying {
+		return nil
 	}
 
 	status := v.setStatus("playing")
@@ -113,14 +115,49 @@ func (v *viewer) togglePlayback() tea.Cmd {
 	return tea.Batch(v.scheduleFrame(), status)
 }
 
+func (v *viewer) pause() tea.Cmd {
+	if !v.animated() || !v.animPlaying {
+		return nil
+	}
+
+	v.animPlaying = false
+
+	return tea.Batch(v.scheduleFrame(), v.setStatus("paused"))
+}
+
+func (v *viewer) restartPlayback() tea.Cmd {
+	if !v.animated() {
+		return nil
+	}
+
+	return tea.Batch(v.restartAnimation(true), v.setStatus("playing"))
+}
+
 func (v *viewer) stepFrame(delta int) tea.Cmd {
 	if !v.animated() {
 		return nil
 	}
 
 	count := len(v.active.Frames)
+
+	return v.seekFrame((v.animFrame + delta + count) % count)
+}
+
+func (v *viewer) seekLastFrame() tea.Cmd {
+	if !v.animated() {
+		return nil
+	}
+
+	return v.seekFrame(len(v.active.Frames) - 1)
+}
+
+func (v *viewer) seekFrame(index int) tea.Cmd {
+	if !v.animated() {
+		return nil
+	}
+
 	v.animPlaying = false
-	v.animFrame = (v.animFrame + delta + count) % count
+	v.animFrame = index
 
 	return tea.Batch(v.scheduleFrame(), v.showFrame())
 }

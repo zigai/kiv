@@ -14,10 +14,24 @@ const watchDebounce = 100 * time.Millisecond
 type fileChangedMsg struct{ path string }
 
 func (v *viewer) toggleWatch() tea.Cmd {
-	if !v.watching {
-		status := v.setStatus("watch on")
+	if v.watching {
+		return v.watchOff()
+	}
 
-		return tea.Batch(status, v.startWatching())
+	return v.watchOn()
+}
+
+func (v *viewer) watchOn() tea.Cmd {
+	if v.watching {
+		return nil
+	}
+
+	return tea.Batch(v.setStatus("watch on"), v.startWatching())
+}
+
+func (v *viewer) watchOff() tea.Cmd {
+	if !v.watching {
+		return nil
 	}
 
 	v.watching = false
