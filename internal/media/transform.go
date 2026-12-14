@@ -95,6 +95,10 @@ func (t Transform) RotateCCW() Transform {
 	return t.turn(threeQuarterTurn)
 }
 
+func (t Transform) Rotate180() Transform {
+	return t.RotateCW().RotateCW()
+}
+
 func (t Transform) ToggleFlipH() Transform {
 	t.FlipH = !t.FlipH
 

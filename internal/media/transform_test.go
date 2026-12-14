@@ -143,6 +143,50 @@ func TestTransformStepsActOnTheDisplayedView(t *testing.T) {
 	}
 }
 
+func TestRotate180MatchesTwoClockwiseTurns(t *testing.T) {
+	for _, rotate := range []int{0, 90, 180, 270} {
+		for _, flipH := range []bool{false, true} {
+			for _, flipV := range []bool{false, true} {
+				start := media.Transform{Rotate: rotate, FlipH: flipH, FlipV: flipV}
+				got := media.ApplyTransform(numberedImage(), start.Rotate180())
+				want := media.ApplyTransform(numberedImage(), start.RotateCW().RotateCW())
+
+				gotImage, ok := got.(*image.NRGBA)
+				if !ok {
+					t.Fatalf("transformed image has type %T", got)
+				}
+
+				wantImage, ok := want.(*image.NRGBA)
+				if !ok {
+					t.Fatalf("expected image has type %T", want)
+				}
+
+				if !bytes.Equal(gotImage.Pix, wantImage.Pix) || got.Bounds() != want.Bounds() {
+					t.Fatalf("Rotate180 from %+v does not match two clockwise turns", start)
+				}
+			}
+		}
+	}
+}
+
+func TestRotate180OfIdentityTurnsImageUpsideDown(t *testing.T) {
+	tr := media.Transform{}.Rotate180()
+
+	if tr != (media.Transform{Rotate: 180}) {
+		t.Fatalf("Rotate180 of identity = %+v, want a 180 degree turn", tr)
+	}
+
+	requireNumbers(t, media.ApplyTransform(numberedImage(), tr), [][]uint8{{6, 5, 4}, {3, 2, 1}})
+}
+
+func TestRotate180ComposesBackToStart(t *testing.T) {
+	start := media.Transform{Rotate: 90, FlipH: true, FlipV: false}
+
+	if got := start.Rotate180().Rotate180(); got != start {
+		t.Fatalf("two Rotate180 calls = %+v, want %+v", got, start)
+	}
+}
+
 func TestTransformLabel(t *testing.T) {
 	tests := map[string]media.Transform{
 		"":         {},
