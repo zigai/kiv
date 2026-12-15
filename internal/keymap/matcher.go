@@ -100,7 +100,7 @@ func (m *Matcher) Feed(scope Scope, msg tea.KeyPressMsg) MatchResult {
 		return m.feedFreshText(root, key, text)
 	}
 
-	if res, ok := m.advancePicker(key, text); ok {
+	if res, ok := m.advanceTextChord(key, text); ok {
 		return res
 	}
 
@@ -157,7 +157,7 @@ func (m *Matcher) step(root *trieNode, key string) MatchResult {
 	return pendingResult(m.pending)
 }
 
-func (m *Matcher) advancePicker(key string, text string) (MatchResult, bool) {
+func (m *Matcher) advanceTextChord(key string, text string) (MatchResult, bool) {
 	child, ok := m.node.children[key]
 	if !ok {
 		return noneResult(), false

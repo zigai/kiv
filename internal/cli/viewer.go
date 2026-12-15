@@ -77,10 +77,10 @@ func (o *rootOptions) runViewer(
 		return err
 	}
 
-	needsInput := stdinData != nil || !isTerminal(os.Stdin)
-	needsOutput := o.output && !isTerminal(os.Stdout)
+	needsTTYInput := stdinData != nil || !isTerminal(os.Stdin)
+	needsTTYOutput := o.printMarked && !isTerminal(os.Stdout)
 
-	if !needsInput && !needsOutput {
+	if !needsTTYInput && !needsTTYOutput {
 		return o.view(cmd, opts, os.Stdout, os.Stdin, os.Stdout)
 	}
 
@@ -92,11 +92,11 @@ func (o *rootOptions) runViewer(
 
 	input, output := os.Stdin, os.Stdout
 
-	if needsInput {
+	if needsTTYInput {
 		input = tty
 	}
 
-	if needsOutput {
+	if needsTTYOutput {
 		output = tty
 	}
 
@@ -132,18 +132,22 @@ func (o *rootOptions) view(
 	opts.ProtocolFallback = opts.Protocol == kitty.ProtocolAuto &&
 		caps.Protocol == kitty.ProtocolHalfblock
 	opts.Protocol = caps.Protocol
-	opts.LocalTransport = caps.LocalTransport
+	opts.LocalTransport = caps.SupportsLocalTransport
 	opts.Loader = func(ctx context.Context, path string) (*media.Image, error) {
-		return media.LoadWithOptions(ctx, path, media.LoadOptions{LazyFilePNG: caps.LocalTransport})
+		return media.LoadWithOptions(
+			ctx,
+			path,
+			media.LoadOptions{LazyFilePNG: caps.SupportsLocalTransport},
+		)
 	}
 
 	writer := newTermWriter(output)
-	programCtx, quitProgram := context.WithCancel(ctx)
+	programCtx, cancelProgram := context.WithCancel(ctx)
 
-	defer quitProgram()
+	defer cancelProgram()
 
-	opts.WriteRaw = writer.WriteRaw
-	opts.QuitFast = quitProgram
+	opts.WriteRaw = writer.writeRaw
+	opts.QuitFast = cancelProgram
 
 	model := tui.NewModel(ctx, opts)
 	defer model.Close()
@@ -157,7 +161,7 @@ func (o *rootOptions) view(
 		return fmt.Errorf("run viewer: %w", err)
 	}
 
-	if o.output && model.Quitting() {
+	if o.printMarked && model.Quitting() {
 		return printPaths(cmd.OutOrStdout(), model.MarkedPaths())
 	}
 
@@ -191,8 +195,8 @@ func (o *rootOptions) selectImages(
 	}
 
 	// A single image shows up while the rest of its directory is listed.
-	if len(args) == 1 && !cmd.Flags().Changed(indexFlag) {
-		path, isDir, err := media.ResolveSingleFile(args[0])
+	if len(args) == 1 && !cmd.Flags().Changed(flagIndex) {
+		path, isDir, err := media.ResolvePath(args[0])
 		if err != nil {
 			return fmt.Errorf("discover images: %w", err)
 		}
@@ -200,10 +204,10 @@ func (o *rootOptions) selectImages(
 		if !isDir {
 			opts.Paths = []string{path}
 			opts.InitialIndex = 0
-			opts.InitialLoad = o.loadInitial(ctx, path)
+			opts.InitialLoad = o.startInitialLoad(ctx, path)
 
 			if discover.IncludeSiblings {
-				opts.SiblingsLoad = discoverSiblings(ctx, path, discover)
+				opts.SiblingsLoad = startSiblingDiscovery(ctx, path, discover)
 			}
 
 			return nil
@@ -223,12 +227,12 @@ func (o *rootOptions) selectImages(
 		return err
 	}
 
-	opts.InitialLoad = o.loadInitial(ctx, paths[opts.InitialIndex])
+	opts.InitialLoad = o.startInitialLoad(ctx, paths[opts.InitialIndex])
 
 	return nil
 }
 
-func (o *rootOptions) loadInitial(ctx context.Context, path string) <-chan tui.LoadResult {
+func (o *rootOptions) startInitialLoad(ctx context.Context, path string) <-chan tui.LoadResult {
 	// The terminal is not probed yet. A lazy PNG reads its bytes once something
 	// needs them, so the guess costs nothing when the terminal cannot read files.
 	lazy := o.settings.protocol != kitty.ProtocolHalfblock &&
@@ -243,7 +247,7 @@ func (o *rootOptions) loadInitial(ctx context.Context, path string) <-chan tui.L
 	return result
 }
 
-func discoverSiblings(
+func startSiblingDiscovery(
 	ctx context.Context,
 	path string,
 	opts media.DiscoverOptions,
@@ -264,7 +268,7 @@ func discoverSiblings(
 }
 
 func (o *rootOptions) selectStart(opts *tui.Options, cmd *cobra.Command) error {
-	if !cmd.Flags().Changed(indexFlag) {
+	if !cmd.Flags().Changed(flagIndex) {
 		return nil
 	}
 

@@ -287,9 +287,9 @@ func (v *viewer) infoContent(cols int) []string {
 	content = append(content, v.renderInfoRows(v.imageInfo(), cols)...)
 
 	if v.active != nil {
-		if rowsEXIF := exifInfo(v.active.EXIF); len(rowsEXIF) > 0 {
+		if exifRows := exifInfo(v.active.EXIF); len(exifRows) > 0 {
 			content = append(content, "", v.styles.helpKey.Render("EXIF"))
-			content = append(content, v.renderInfoRows(rowsEXIF, cols)...)
+			content = append(content, v.renderInfoRows(exifRows, cols)...)
 		}
 	}
 

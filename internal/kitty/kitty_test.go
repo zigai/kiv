@@ -43,13 +43,13 @@ func TestUploadPNGChunkingAndRoundTrip(t *testing.T) {
 			t.Fatalf("chunk %d missing APC prefix: %q", i, chunk[:min(16, len(chunk))])
 		}
 
-		header, b64, ok := strings.Cut(chunk[3:], ";")
+		header, encoded, ok := strings.Cut(chunk[3:], ";")
 		if !ok {
 			t.Fatalf("chunk %d missing payload separator", i)
 		}
 
-		if len(b64) > 4096 {
-			t.Fatalf("chunk %d base64 len %d exceeds 4096", i, len(b64))
+		if len(encoded) > 4096 {
+			t.Fatalf("chunk %d base64 len %d exceeds 4096", i, len(encoded))
 		}
 
 		wantHeader := "m=1"
@@ -65,7 +65,7 @@ func TestUploadPNGChunkingAndRoundTrip(t *testing.T) {
 			t.Fatalf("chunk %d header = %q, want %q", i, header, wantHeader)
 		}
 
-		raw, err := base64.StdEncoding.DecodeString(b64)
+		raw, err := base64.StdEncoding.DecodeString(encoded)
 		if err != nil {
 			t.Fatalf("decode chunk %d: %v", i, err)
 		}
@@ -142,7 +142,7 @@ func TestUploadFile(t *testing.T) {
 	}
 }
 
-func requireShm(t *testing.T) {
+func requireSHM(t *testing.T) {
 	t.Helper()
 
 	if runtime.GOOS != "linux" {
@@ -150,28 +150,28 @@ func requireShm(t *testing.T) {
 	}
 }
 
-func publishShm(t *testing.T, img image.Image) (string, string) {
+func publishSHM(t *testing.T, img image.Image) (string, string) {
 	t.Helper()
 
-	prepared, err := kitty.PrepareShmRGBA(img)
+	prepared, err := kitty.PrepareSHMRGBA(img)
 	if err != nil {
 		t.Fatal(err)
 	}
 
 	defer func() { _ = prepared.Close() }()
 
-	seq, path, err := prepared.Publish(5)
+	published, err := prepared.Publish(5)
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	t.Cleanup(func() { _ = os.Remove(path) })
+	t.Cleanup(func() { _ = os.Remove(published.Path) })
 
-	return seq, path
+	return published.Sequence, published.Path
 }
 
-func TestPrepareShmRGBAWritesStraightPixels(t *testing.T) {
-	requireShm(t)
+func TestPrepareSHMRGBAWritesStraightPixels(t *testing.T) {
+	requireSHM(t)
 
 	nrgba := &image.NRGBA{
 		Pix: []byte{
@@ -228,7 +228,7 @@ func TestPrepareShmRGBAWritesStraightPixels(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			seq, path := publishShm(t, tt.img)
+			seq, path := publishSHM(t, tt.img)
 
 			header, rest, _ := strings.Cut(seq, ";")
 
@@ -333,23 +333,26 @@ func TestProbeTerminalNonTTY(t *testing.T) {
 	})
 
 	fd := int(r.Fd())
-	halfblock := kitty.TerminalCaps{Protocol: kitty.ProtocolHalfblock, LocalTransport: false}
+	halfblock := kitty.TerminalCapabilities{
+		Protocol:               kitty.ProtocolHalfblock,
+		SupportsLocalTransport: false,
+	}
 
 	for _, tt := range []struct {
 		name      string
 		requested kitty.Protocol
 		framing   kitty.Framing
-		want      kitty.TerminalCaps
+		want      kitty.TerminalCapabilities
 	}{
 		{"auto", kitty.ProtocolAuto, kitty.FramingDirect, halfblock},
 		{"auto through passthrough", kitty.ProtocolAuto, kitty.FramingTmuxPassthrough, halfblock},
 		{
 			"kitty", kitty.ProtocolKitty, kitty.FramingDirect,
-			kitty.TerminalCaps{Protocol: kitty.ProtocolKitty, LocalTransport: false},
+			kitty.TerminalCapabilities{Protocol: kitty.ProtocolKitty, SupportsLocalTransport: false},
 		},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			done := make(chan kitty.TerminalCaps, 1)
+			done := make(chan kitty.TerminalCapabilities, 1)
 
 			go func() { done <- kitty.ProbeTerminal(fd, tt.requested, tt.framing) }()
 
@@ -496,56 +499,66 @@ func TestDetectTmux(t *testing.T) {
 		tmux   string
 		pane   string
 		script string
-		want   kitty.TmuxCaps
+		want   kitty.TmuxCapabilities
 	}{
-		{"outside tmux", "", "", "exit 1", kitty.TmuxCaps{Framing: kitty.FramingDirect}},
-		{"native image support", "set", "", "echo 1", kitty.TmuxCaps{Framing: kitty.FramingDirect}},
+		{"outside tmux", "", "", "exit 1", kitty.TmuxCapabilities{Framing: kitty.FramingDirect}},
+		{
+			"native image support",
+			"set",
+			"",
+			"echo 1",
+			kitty.TmuxCapabilities{Framing: kitty.FramingDirect},
+		},
 		{
 			"native image support with limit",
 			"set",
 			"%5",
 			"echo '1 67108864 0'",
-			kitty.TmuxCaps{Framing: kitty.FramingDirect, MaxImageBytes: 67108864},
+			kitty.TmuxCapabilities{Framing: kitty.FramingDirect, MaxImageBytes: 67108864},
 		},
 		{
 			"modal popup pane",
 			"set",
 			"%7",
 			"echo '1 67108864 1'",
-			kitty.TmuxCaps{Framing: kitty.FramingDirect, MaxImageBytes: 67108864, PopupPane: "%7"},
+			kitty.TmuxCapabilities{
+				Framing:       kitty.FramingDirect,
+				MaxImageBytes: 67108864,
+				PopupPane:     "%7",
+			},
 		},
 		{
 			"modal flag without TMUX_PANE",
 			"set",
 			"",
 			"echo '1 67108864 1'",
-			kitty.TmuxCaps{Framing: kitty.FramingDirect, MaxImageBytes: 67108864},
+			kitty.TmuxCapabilities{Framing: kitty.FramingDirect, MaxImageBytes: 67108864},
 		},
 		{
 			"image support off",
 			"set",
 			"%5",
 			"echo 0",
-			kitty.TmuxCaps{Framing: kitty.FramingTmuxPassthrough},
+			kitty.TmuxCapabilities{Framing: kitty.FramingTmuxPassthrough},
 		},
 		{
 			"unknown format",
 			"set",
 			"",
 			"echo",
-			kitty.TmuxCaps{Framing: kitty.FramingTmuxPassthrough},
+			kitty.TmuxCapabilities{Framing: kitty.FramingTmuxPassthrough},
 		},
 		{
 			"query fails",
 			"set",
 			"",
 			"echo 1; exit 1",
-			kitty.TmuxCaps{Framing: kitty.FramingTmuxPassthrough},
+			kitty.TmuxCapabilities{Framing: kitty.FramingTmuxPassthrough},
 		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			fakeTmux(t, tt.script)
+			stubTmux(t, tt.script)
 			t.Setenv("TMUX", tt.tmux)
 			t.Setenv("TMUX_PANE", tt.pane)
 
@@ -559,7 +572,7 @@ func TestDetectTmux(t *testing.T) {
 func TestDetectTmuxRejectsMalformedPaneID(t *testing.T) {
 	for _, bad := range []string{"-x", "%1;id", "%1 -F", "foo", "%"} {
 		t.Run(bad, func(t *testing.T) {
-			fakeTmux(
+			stubTmux(
 				t,
 				`for a in "$@"; do if [ "$a" = "-t" ]; then exit 2; fi; done; echo "1 67108864 1"`,
 			)
@@ -568,7 +581,7 @@ func TestDetectTmuxRejectsMalformedPaneID(t *testing.T) {
 
 			got := kitty.DetectTmux(t.Context())
 
-			want := kitty.TmuxCaps{Framing: kitty.FramingDirect, MaxImageBytes: 67108864}
+			want := kitty.TmuxCapabilities{Framing: kitty.FramingDirect, MaxImageBytes: 67108864}
 			if got != want {
 				t.Errorf("TMUX_PANE=%q: got %+v, want %+v", bad, got, want)
 			}
@@ -577,7 +590,7 @@ func TestDetectTmuxRejectsMalformedPaneID(t *testing.T) {
 }
 
 func TestDetectTmuxHonorsCancellation(t *testing.T) {
-	fakeTmux(t, "echo 1")
+	stubTmux(t, "echo 1")
 	t.Setenv("TMUX", "set")
 
 	ctx, cancel := context.WithCancel(t.Context())
@@ -588,7 +601,7 @@ func TestDetectTmuxHonorsCancellation(t *testing.T) {
 	}
 }
 
-func fakeTmux(t *testing.T, script string) {
+func stubTmux(t *testing.T, script string) {
 	t.Helper()
 
 	dir := t.TempDir()

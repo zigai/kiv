@@ -14,7 +14,7 @@ const (
 	eventTimeout = 5 * time.Second
 )
 
-func newTestWatcher(t *testing.T, debounce time.Duration, target string) *Watcher {
+func openTestWatcher(t *testing.T, debounce time.Duration, target string) *Watcher {
 	t.Helper()
 
 	watcher, err := OpenWatcher(debounce)
@@ -66,7 +66,7 @@ func expectQuiet(t *testing.T, watcher *Watcher, period time.Duration) {
 func TestWatcherReportsOverwrite(t *testing.T) {
 	target := filepath.Join(t.TempDir(), "image.png")
 	writeFile(t, target, "old")
-	watcher := newTestWatcher(t, testDebounce, target)
+	watcher := openTestWatcher(t, testDebounce, target)
 
 	writeFile(t, target, "new")
 	expectEvent(t, watcher, target)
@@ -78,7 +78,7 @@ func TestWatcherReportsEveryAtomicReplacement(t *testing.T) {
 	temporary := filepath.Join(dir, "image.png.tmp")
 
 	writeFile(t, target, "old")
-	watcher := newTestWatcher(t, testDebounce, target)
+	watcher := openTestWatcher(t, testDebounce, target)
 
 	for _, content := range []string{"first", "second"} {
 		writeFile(t, temporary, content)
@@ -95,7 +95,7 @@ func TestWatcherIgnoresSiblings(t *testing.T) {
 	dir := t.TempDir()
 	target := filepath.Join(dir, "image.png")
 	writeFile(t, target, "image")
-	watcher := newTestWatcher(t, testDebounce, target)
+	watcher := openTestWatcher(t, testDebounce, target)
 
 	writeFile(t, filepath.Join(dir, "other.png"), "other")
 	expectQuiet(t, watcher, quietPeriod)
@@ -110,7 +110,7 @@ func TestWatcherSwitchesTarget(t *testing.T) {
 
 			writeFile(t, first, "first")
 			writeFile(t, second, "second")
-			watcher := newTestWatcher(t, testDebounce, first)
+			watcher := openTestWatcher(t, testDebounce, first)
 
 			setTarget(t, watcher, second)
 			writeFile(t, first, "changed")
@@ -132,7 +132,7 @@ func TestWatcherSwitchDropsUndeliveredEvents(t *testing.T) {
 	second := filepath.Join(dir, "second.png")
 
 	writeFile(t, first, "first")
-	watcher := newTestWatcher(t, testDebounce, first)
+	watcher := openTestWatcher(t, testDebounce, first)
 
 	writeFile(t, first, "changed")
 
@@ -153,7 +153,7 @@ func TestWatcherFailedSwitchKeepsTarget(t *testing.T) {
 	dir := t.TempDir()
 	target := filepath.Join(dir, "image.png")
 	writeFile(t, target, "old")
-	watcher := newTestWatcher(t, testDebounce, target)
+	watcher := openTestWatcher(t, testDebounce, target)
 
 	if err := watcher.SetTarget(filepath.Join(dir, "missing", "image.png")); err == nil {
 		t.Fatal("SetTarget in a missing directory succeeded")
@@ -167,7 +167,7 @@ func TestWatcherDebouncesRapidWrites(t *testing.T) {
 	const debounce = 300 * time.Millisecond
 
 	target := filepath.Join(t.TempDir(), "image.png")
-	watcher := newTestWatcher(t, debounce, target)
+	watcher := openTestWatcher(t, debounce, target)
 
 	for range 10 {
 		writeFile(t, target, "image")
@@ -179,7 +179,7 @@ func TestWatcherDebouncesRapidWrites(t *testing.T) {
 
 func TestWatcherCloseIsIdempotent(t *testing.T) {
 	target := filepath.Join(t.TempDir(), "image.png")
-	watcher := newTestWatcher(t, time.Hour, target)
+	watcher := openTestWatcher(t, time.Hour, target)
 
 	writeFile(t, target, "image")
 

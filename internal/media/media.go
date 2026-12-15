@@ -40,9 +40,9 @@ type Image struct {
 	decodeStill func() (image.Image, error)
 	loadPNG     func() ([]byte, error) // reads PNGBytes on first use
 
-	framePNGMu sync.Mutex // guards PNGBytes and Frames[i].PNGBytes
-	PNGBytes   []byte     // untransformed still PNG; Render fills it on first use, so read it there
-	Frames     []Frame    // set only for animated images
+	mu       sync.Mutex // guards PNGBytes and Frames[i].PNGBytes
+	PNGBytes []byte     // untransformed still PNG; Render fills it on first use, so read it there
+	Frames   []Frame    // set only for animated images
 }
 
 // LoadOptions tunes [LoadWithOptions].
@@ -166,9 +166,9 @@ func LoadBytes(ctx context.Context, displayPath string, data []byte) (*Image, er
 }
 
 // Thumbnail decodes an image of any supported format, scales it down to fit
-// within maxDim pixels on its longest side without upscaling, and encodes it
+// within maxDimension pixels on its longest side without upscaling, and encodes it
 // as a compact PNG alongside the original image dimensions.
-func Thumbnail(ctx context.Context, path string, maxDim int) (int, int, []byte, error) {
+func Thumbnail(ctx context.Context, path string, maxDimension int) (int, int, []byte, error) {
 	if err := ctx.Err(); err != nil {
 		return 0, 0, nil, fmt.Errorf("thumbnail %q: %w", path, err)
 	}
@@ -178,7 +178,7 @@ func Thumbnail(ctx context.Context, path string, maxDim int) (int, int, []byte, 
 		return 0, 0, nil, err
 	}
 
-	w, h, pngBytes, err := src.thumbnail(ctx, maxDim)
+	w, h, pngBytes, err := src.thumbnail(ctx, maxDimension)
 	if err != nil {
 		return 0, 0, nil, fmt.Errorf("thumbnail %q: %w", path, err)
 	}
@@ -187,7 +187,7 @@ func Thumbnail(ctx context.Context, path string, maxDim int) (int, int, []byte, 
 }
 
 // ThumbnailBytes is [Thumbnail] for in-memory image data.
-func ThumbnailBytes(ctx context.Context, data []byte, maxDim int) (int, int, []byte, error) {
+func ThumbnailBytes(ctx context.Context, data []byte, maxDimension int) (int, int, []byte, error) {
 	if err := ctx.Err(); err != nil {
 		return 0, 0, nil, fmt.Errorf("thumbnail: %w", err)
 	}
@@ -197,7 +197,7 @@ func ThumbnailBytes(ctx context.Context, data []byte, maxDim int) (int, int, []b
 		return 0, 0, nil, err
 	}
 
-	return src.thumbnail(ctx, maxDim)
+	return src.thumbnail(ctx, maxDimension)
 }
 
 func readSource(path string) (source, error) {
@@ -255,7 +255,7 @@ func (s source) load(ctx context.Context, displayPath string) (*Image, error) {
 		LoopCount:   pic.loopCount,
 		decodeStill: nil,
 		loadPNG:     nil,
-		framePNGMu:  sync.Mutex{},
+		mu:          sync.Mutex{},
 	}, nil
 }
 
@@ -291,7 +291,7 @@ func (s source) lazyPNG(displayPath string) (*Image, bool) {
 		LoopCount:   0,
 		decodeStill: lazyPNGDecoder(func() ([]byte, error) { return s.data, nil }),
 		loadPNG:     nil,
-		framePNGMu:  sync.Mutex{},
+		mu:          sync.Mutex{},
 	}, true
 }
 
@@ -336,20 +336,20 @@ func lazyPNGFile(f *os.File, path string, info fs.FileInfo) (*Image, bool) {
 
 			return data, nil
 		}),
-		framePNGMu: sync.Mutex{},
+		mu: sync.Mutex{},
 	}
 	img.decodeStill = lazyPNGDecoder(img.stillPNG)
 
 	return img, true
 }
 
-func (s source) thumbnail(ctx context.Context, maxDim int) (int, int, []byte, error) {
-	if maxDim <= 0 {
-		return 0, 0, nil, fmt.Errorf("%w %d", ErrInvalidSize, maxDim)
+func (s source) thumbnail(ctx context.Context, maxDimension int) (int, int, []byte, error) {
+	if maxDimension <= 0 {
+		return 0, 0, nil, fmt.Errorf("%w %d", ErrInvalidSize, maxDimension)
 	}
 
 	if s.format == formatPNG {
-		scaled, ok, err := thumbnailPNG(ctx, s.data, maxDim)
+		scaled, ok, err := thumbnailPNG(ctx, s.data, maxDimension)
 		if err != nil {
 			return 0, 0, nil, err
 		}
@@ -373,11 +373,11 @@ func (s source) thumbnail(ctx context.Context, maxDim int) (int, int, []byte, er
 	bounds := out.Bounds()
 	origW, origH := bounds.Dx(), bounds.Dy()
 
-	if longest := max(origW, origH); longest > maxDim {
-		scale := float64(maxDim) / float64(longest)
+	if longest := max(origW, origH); longest > maxDimension {
+		scale := float64(maxDimension) / float64(longest)
 		dstW := max(1, int(math.Round(float64(origW)*scale)))
 		dstH := max(1, int(math.Round(float64(origH)*scale)))
-		out = downscaleThumbnail(out, pic.opaque || isOpaque(out), dstW, dstH)
+		out = downscale(out, pic.opaque || isOpaque(out), dstW, dstH)
 	}
 
 	pngBytes, err := encodePNG(out, png.DefaultCompression)

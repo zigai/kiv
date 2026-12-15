@@ -16,7 +16,7 @@ const (
 	tagModel            = 0x0110
 	tagOrientation      = 0x0112
 	tagDateTime         = 0x0132
-	tagExifIFD          = 0x8769
+	tagEXIFIFD          = 0x8769
 	tagExposureTime     = 0x829a
 	tagFNumber          = 0x829d
 	tagISO              = 0x8827
@@ -125,7 +125,7 @@ func parseEXIFBlock(data []byte) EXIF {
 	)
 
 	r.walkIFD(r.order.Uint32(block[4:]), func(tag uint16, value exifValue) {
-		if tag == tagExifIFD {
+		if tag == tagEXIFIFD {
 			exifIFD = value.integer()
 
 			return

@@ -415,7 +415,7 @@ func TestBytesAPIMatchesFiles(t *testing.T) {
 	}
 }
 
-func TestCancelledContextStopsBeforeReading(t *testing.T) {
+func TestCanceledContextStopsBeforeReading(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 
@@ -545,7 +545,7 @@ func TestThumbnailDownscalesAndConvertsFormats(t *testing.T) {
 	}
 
 	if _, _, _, err := media.Thumbnail(t.Context(), largePNG, 0); err == nil {
-		t.Fatal("expected error for non-positive maxDim")
+		t.Fatal("expected error for non-positive maxDimension")
 	}
 }
 
@@ -1082,7 +1082,7 @@ func TestLoadLazyFilePNGUnderConcurrentUse(t *testing.T) {
 	requireSameImage(t, frames[0], src)
 }
 
-func TestResolveSingleFile(t *testing.T) {
+func TestResolvePath(t *testing.T) {
 	dir := t.TempDir()
 	file := filepath.Join(dir, "a.png")
 	writePNG(t, file, 2, 2)
@@ -1090,18 +1090,18 @@ func TestResolveSingleFile(t *testing.T) {
 	t.Chdir(dir)
 
 	for raw, wantDir := range map[string]bool{"a.png": false, ".": true} {
-		abs, isDir, err := media.ResolveSingleFile(raw)
+		abs, isDir, err := media.ResolvePath(raw)
 		if err != nil || isDir != wantDir || !filepath.IsAbs(abs) {
-			t.Errorf("ResolveSingleFile(%q) = %q, %v, %v, want absolute, dir %v",
+			t.Errorf("ResolvePath(%q) = %q, %v, %v, want absolute, dir %v",
 				raw, abs, isDir, err, wantDir)
 		}
 	}
 
-	if abs, _, _ := media.ResolveSingleFile("a.png"); abs != file {
+	if abs, _, _ := media.ResolvePath("a.png"); abs != file {
 		t.Errorf("resolved %q, want %q", abs, file)
 	}
 
-	if _, _, err := media.ResolveSingleFile("missing.png"); !errors.Is(err, os.ErrNotExist) {
+	if _, _, err := media.ResolvePath("missing.png"); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("missing file error = %v, want os.ErrNotExist", err)
 	}
 }

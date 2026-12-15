@@ -85,7 +85,7 @@ func resizePTY(t *testing.T, slave *os.File, cols int, rows int) {
 	}
 }
 
-func recordPTY(master *os.File) *ptyOutput {
+func startPTYRecorder(master *os.File) *ptyOutput {
 	out := &ptyOutput{done: make(chan struct{})}
 
 	go func() {
@@ -149,7 +149,7 @@ func startViewer(t *testing.T, paths []string) *viewerRun {
 	t.Cleanup(cancel)
 
 	writer := newTermWriter(slave)
-	programCtx, quit := context.WithCancel(ctx)
+	programCtx, cancelProgram := context.WithCancel(ctx)
 	model := tui.NewModel(ctx, tui.Options{
 		Paths:    paths,
 		Protocol: kitty.ProtocolKitty,
@@ -157,15 +157,15 @@ func startViewer(t *testing.T, paths []string) *viewerRun {
 		Height:   24,
 		CellW:    10,
 		CellH:    20,
-		WriteRaw: writer.WriteRaw,
-		QuitFast: quit,
+		WriteRaw: writer.writeRaw,
+		QuitFast: cancelProgram,
 	})
 	t.Cleanup(model.Close)
 
 	run := &viewerRun{
 		master: master,
 		slave:  slave,
-		output: recordPTY(master),
+		output: startPTYRecorder(master),
 		model:  model,
 		cancel: cancel,
 		result: make(chan error, 1),

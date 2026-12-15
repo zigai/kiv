@@ -32,8 +32,8 @@ const (
 	bpp24       = 24
 	bpp32       = 32
 
-	fiveBitMax = 0x1f
-	opaque     = 0xff
+	fiveBitMax  = 0x1f
+	opaqueAlpha = 0xff
 )
 
 var errICO = errors.New("invalid ico")
@@ -285,12 +285,12 @@ func (d dib) pixel(row []byte, x int) color.NRGBA {
 			R: expand5(v >> 10),
 			G: expand5(v >> 5),
 			B: expand5(v),
-			A: opaque,
+			A: opaqueAlpha,
 		}
 	case bpp24:
 		px := row[x*3:]
 
-		return color.NRGBA{R: px[2], G: px[1], B: px[0], A: opaque}
+		return color.NRGBA{R: px[2], G: px[1], B: px[0], A: opaqueAlpha}
 	case bpp32:
 		px := row[x*4:]
 
@@ -301,7 +301,7 @@ func (d dib) pixel(row []byte, x int) color.NRGBA {
 	shift := bitsPerByte - d.bpp - bit%bitsPerByte
 	index := int(row[bit/bitsPerByte]>>shift) & (1<<d.bpp - 1)
 
-	px := color.NRGBA{R: 0, G: 0, B: 0, A: opaque}
+	px := color.NRGBA{R: 0, G: 0, B: 0, A: opaqueAlpha}
 	if entry := index * paletteEntrySize; entry+3 < len(d.palette) {
 		px.B, px.G, px.R = d.palette[entry], d.palette[entry+1], d.palette[entry+2]
 	}
@@ -314,7 +314,7 @@ func (d dib) applyMask(img *image.NRGBA) {
 
 	for y := range d.height {
 		for x := range d.width {
-			alpha := uint8(opaque)
+			alpha := uint8(opaqueAlpha)
 
 			if d.mask != nil {
 				row := d.mask[(d.height-1-y)*stride:]
@@ -333,5 +333,5 @@ func dibStride(width int, bpp int) int {
 }
 
 func expand5(v uint16) uint8 {
-	return uint8((v & fiveBitMax) * opaque / fiveBitMax)
+	return uint8((v & fiveBitMax) * opaqueAlpha / fiveBitMax)
 }

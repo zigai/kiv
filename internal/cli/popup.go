@@ -20,7 +20,7 @@ const (
 type tmuxCommandFunc func(ctx context.Context, args ...string) ([]byte, error)
 
 type tmuxPopupState struct {
-	windowGeom string
+	windowSpec string
 	width      int
 	height     int
 }
@@ -71,7 +71,7 @@ func (r tmuxPopupResizer) resize(ctx context.Context, imgW int, imgH int, border
 		chromeCols, chromeRows = 0, 0
 	}
 
-	wantW, wantH, err := fitPopupSize(state.windowGeom, imgW, imgH, chromeCols, chromeRows)
+	wantW, wantH, err := fitPopupSize(state.windowSpec, imgW, imgH, chromeCols, chromeRows)
 	if err != nil || (wantW == state.width && wantH == state.height) || ctx.Err() != nil {
 		return
 	}
@@ -99,7 +99,7 @@ func (r tmuxPopupResizer) query(ctx context.Context) (tmuxPopupState, bool) {
 	}
 
 	return tmuxPopupState{
-		windowGeom: fields[1],
+		windowSpec: fields[1],
 		width:      curW,
 		height:     curH,
 	}, true

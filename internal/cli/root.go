@@ -45,14 +45,14 @@ const (
 )
 
 const (
-	completionFlag = "completion"
-	configFlag     = "config"
-	fitSizeFlag    = "fit-size"
-	indexFlag      = "index"
-	initConfigFlag = "init-config"
-	listKeysFlag   = "list-keys"
-	noConfigFlag   = "no-config"
-	thumbFlag      = "thumb"
+	flagCompletion = "completion"
+	flagConfig     = "config"
+	flagFitSize    = "fit-size"
+	flagIndex      = "index"
+	flagInitConfig = "init-config"
+	flagListKeys   = "list-keys"
+	flagNoConfig   = "no-config"
+	flagThumb      = "thumb"
 
 	shellBash = "bash"
 	shellZsh  = "zsh"
@@ -104,7 +104,7 @@ type rootOptions struct {
 	compare     bool
 	native      bool
 	watch       bool
-	output      bool
+	printMarked bool
 	borderless  bool
 	resizePopup bool
 	protocol    string
@@ -177,7 +177,7 @@ func (o *rootOptions) command() *cobra.Command {
 	o.addViewerFlags(rootCommand.Flags())
 	o.addConfigFlags(rootCommand.Flags())
 	o.addActionFlags(rootCommand.Flags())
-	rootCommand.MarkFlagsMutuallyExclusive(fitSizeFlag, thumbFlag)
+	rootCommand.MarkFlagsMutuallyExclusive(flagFitSize, flagThumb)
 
 	defaultUsage := rootCommand.UsageFunc()
 	rootCommand.SetUsageFunc(func(cmd *cobra.Command) error {
@@ -192,7 +192,7 @@ func (o *rootOptions) command() *cobra.Command {
 		"sort":         {"name", "mtime", "size", "none"},
 		"protocol":     {"auto", "kitty", "halfblock"},
 		"bg":           {"dark", "light", "checker"},
-		completionFlag: {shellBash, shellZsh, shellFish},
+		flagCompletion: {shellBash, shellZsh, shellFish},
 	} {
 		complete := cobra.FixedCompletions(values, cobra.ShellCompDirectiveNoFileComp)
 		if err := rootCommand.RegisterFlagCompletionFunc(name, complete); err != nil {
@@ -205,7 +205,7 @@ func (o *rootOptions) command() *cobra.Command {
 
 func (o *rootOptions) addViewerFlags(flags *pflag.FlagSet) {
 	flags.BoolVarP(&o.watch, "watch", "w", false, "Reload image when file changes")
-	flags.BoolVarP(&o.output, "output", "o", false, "Print marked paths to stdout on exit")
+	flags.BoolVarP(&o.printMarked, "output", "o", false, "Print marked paths to stdout on exit")
 	flags.BoolVar(&o.borderless, "borderless", false, "Hide border and footer on startup")
 	flags.BoolVar(&o.resizePopup, "resize-popup", true, "Resize tmux popup to match each image")
 	flags.BoolVar(&o.native, "native", false, "Start at 1:1 native pixel zoom")
@@ -215,43 +215,43 @@ func (o *rootOptions) addViewerFlags(flags *pflag.FlagSet) {
 	flags.BoolVarP(&o.recursive, "recursive", "r", false, "Discover images in subdirectories")
 	flags.StringVarP(&o.sort, "sort", "s", "name", "Sort discovered images")
 	flags.BoolVar(&o.reverse, "reverse", false, "Reverse discovered sort order")
-	flags.IntVarP(&o.startIndex, indexFlag, "i", 0, "Start at image index (>= 0)")
+	flags.IntVarP(&o.startIndex, flagIndex, "i", 0, "Start at image index (>= 0)")
 	flags.BoolVar(&o.noGallery, "no-gallery", false, "Disable sibling image discovery")
 
 	setMetavar(flags, "bg", "<dark|light|checker>")
 	setMetavar(flags, "protocol", "<auto|kitty|halfblock>")
 	setMetavar(flags, "sort", "<name|mtime|size|none>")
-	setMetavar(flags, indexFlag, "<n>")
+	setMetavar(flags, flagIndex, "<n>")
 }
 
 func (o *rootOptions) addConfigFlags(flags *pflag.FlagSet) {
-	flags.StringVar(&o.configPath, configFlag, "", "Load extra config file")
-	flags.BoolVar(&o.noConfig, noConfigFlag, false, "Ignore config files on disk")
-	flags.BoolVar(&o.initConfig, initConfigFlag, false, "Write default config file")
-	flags.BoolVar(&o.listKeys, listKeysFlag, false, "List all keybinding actions and active keys")
+	flags.StringVar(&o.configPath, flagConfig, "", "Load extra config file")
+	flags.BoolVar(&o.noConfig, flagNoConfig, false, "Ignore config files on disk")
+	flags.BoolVar(&o.initConfig, flagInitConfig, false, "Write default config file")
+	flags.BoolVar(&o.listKeys, flagListKeys, false, "List all keybinding actions and active keys")
 
-	setMetavar(flags, configFlag, "<path>")
+	setMetavar(flags, flagConfig, "<path>")
 }
 
 func (o *rootOptions) addActionFlags(flags *pflag.FlagSet) {
 	flags.StringVar(
 		&o.fitSize,
-		fitSizeFlag,
+		flagFitSize,
 		"",
 		"Print popup dimensions for terminal",
 	)
 	flags.IntVar(
 		&o.thumbMaxPx,
-		thumbFlag,
+		flagThumb,
 		0,
 		"Print '<w> <h> <base64-png>' (>= 1)",
 	)
-	flags.StringVar(&o.completionShell, completionFlag, "", "Print shell completion script")
+	flags.StringVar(&o.completionShell, flagCompletion, "", "Print shell completion script")
 	flags.BoolVarP(&o.showVersion, "version", "V", false, "Print version")
 
-	setMetavar(flags, fitSizeFlag, "<cols>x<rows>")
-	setMetavar(flags, thumbFlag, "<px>")
-	setMetavar(flags, completionFlag, "<bash|zsh|fish>")
+	setMetavar(flags, flagFitSize, "<cols>x<rows>")
+	setMetavar(flags, flagThumb, "<px>")
+	setMetavar(flags, flagCompletion, "<bash|zsh|fish>")
 }
 
 // validate rejects every invalid invocation before any input is read.
@@ -264,7 +264,7 @@ func (o *rootOptions) validate(cmd *cobra.Command, args []string) error {
 		return fmt.Errorf("conflicting flags: %w", err)
 	}
 
-	if cmd.Flags().Changed(completionFlag) {
+	if cmd.Flags().Changed(flagCompletion) {
 		switch o.completionShell {
 		case shellBash, shellZsh, shellFish:
 		default:
@@ -291,15 +291,15 @@ func (o *rootOptions) validate(cmd *cobra.Command, args []string) error {
 }
 
 func (o *rootOptions) validateBounds(flags *pflag.FlagSet) error {
-	if flags.Changed(thumbFlag) && o.thumbMaxPx < 1 {
-		return fmt.Errorf("%w for --%s: %d (want >= 1)", errValueTooSmall, thumbFlag, o.thumbMaxPx)
+	if flags.Changed(flagThumb) && o.thumbMaxPx < 1 {
+		return fmt.Errorf("%w for --%s: %d (want >= 1)", errValueTooSmall, flagThumb, o.thumbMaxPx)
 	}
 
-	if flags.Changed(indexFlag) && o.startIndex < 0 {
-		return fmt.Errorf("%w for --%s: %d (want >= 0)", errValueTooSmall, indexFlag, o.startIndex)
+	if flags.Changed(flagIndex) && o.startIndex < 0 {
+		return fmt.Errorf("%w for --%s: %d (want >= 0)", errValueTooSmall, flagIndex, o.startIndex)
 	}
 
-	if flags.Changed(fitSizeFlag) {
+	if flags.Changed(flagFitSize) {
 		_, _, err := parseGrid(o.fitSize)
 
 		return err
@@ -317,7 +317,7 @@ func validateArgs(flags *pflag.FlagSet, args []string) error {
 		return errStdinMixed
 	}
 
-	if flags.Changed(fitSizeFlag) || flags.Changed(thumbFlag) {
+	if flags.Changed(flagFitSize) || flags.Changed(flagThumb) {
 		return fmt.Errorf("%w, got %d", errTooManyInputs, len(args))
 	}
 
@@ -364,9 +364,9 @@ func (o *rootOptions) run(cmd *cobra.Command, args []string) error {
 	switch {
 	case len(args) == 0 && stdinData == nil:
 		return usageError{err: errMissingInput}
-	case cmd.Flags().Changed(fitSizeFlag):
+	case cmd.Flags().Changed(flagFitSize):
 		return o.printFitSize(cmd, args, stdinData)
-	case cmd.Flags().Changed(thumbFlag):
+	case cmd.Flags().Changed(flagThumb):
 		return o.printThumbnail(cmd, args, stdinData)
 	default:
 		return o.runViewer(cmd, args, stdinData)
@@ -374,7 +374,7 @@ func (o *rootOptions) run(cmd *cobra.Command, args []string) error {
 }
 
 func (o *rootOptions) writeDefaultConfig(cmd *cobra.Command) error {
-	path, err := config.Init(config.LoadOptions{Path: o.configPath, NoConfig: o.noConfig})
+	path, err := config.Init(config.Options{Path: o.configPath, NoConfig: o.noConfig})
 	if err != nil {
 		// config.Init names the failing step already.
 		return err //nolint:wrapcheck // wrapped at the config boundary
@@ -388,7 +388,7 @@ func (o *rootOptions) writeDefaultConfig(cmd *cobra.Command) error {
 }
 
 func (o *rootOptions) printKeys(cmd *cobra.Command) error {
-	cfg, err := config.Load(config.LoadOptions{Path: o.configPath, NoConfig: o.noConfig})
+	cfg, err := config.Load(config.Options{Path: o.configPath, NoConfig: o.noConfig})
 	if err != nil {
 		// config.Load names the failing step already.
 		return err //nolint:wrapcheck // wrapped at the config boundary
@@ -452,7 +452,7 @@ func keyListScopes() []keymap.Scope {
 }
 
 func (o *rootOptions) loadConfig(cmd *cobra.Command) error {
-	cfg, err := config.Load(config.LoadOptions{
+	cfg, err := config.Load(config.Options{
 		Path:     o.configPath,
 		NoConfig: o.noConfig,
 	})
@@ -578,16 +578,16 @@ func (o *rootOptions) printThumbnail(
 	stdinData []byte,
 ) error {
 	var (
-		ctx          = cmd.Context()
-		origW, origH int
-		pngBytes     []byte
-		err          error
+		ctx        = cmd.Context()
+		imgW, imgH int
+		pngBytes   []byte
+		err        error
 	)
 
 	if stdinData != nil {
-		origW, origH, pngBytes, err = media.ThumbnailBytes(ctx, stdinData, o.thumbMaxPx)
+		imgW, imgH, pngBytes, err = media.ThumbnailBytes(ctx, stdinData, o.thumbMaxPx)
 	} else {
-		origW, origH, pngBytes, err = media.Thumbnail(ctx, args[0], o.thumbMaxPx)
+		imgW, imgH, pngBytes, err = media.Thumbnail(ctx, args[0], o.thumbMaxPx)
 	}
 
 	if err != nil {
@@ -596,7 +596,7 @@ func (o *rootOptions) printThumbnail(
 
 	encoded := base64.StdEncoding.EncodeToString(pngBytes)
 
-	if _, err := fmt.Fprintf(cmd.OutOrStdout(), "%d %d %s\n", origW, origH, encoded); err != nil {
+	if _, err := fmt.Fprintf(cmd.OutOrStdout(), "%d %d %s\n", imgW, imgH, encoded); err != nil {
 		return fmt.Errorf("print thumbnail: %w", err)
 	}
 
@@ -636,10 +636,10 @@ func fitPopupSize(
 	canvasW := max(1, min(maxCanvasW, int(math.Round(float64(imgW)*scale/float64(cellW)))))
 	canvasH := max(1, min(maxCanvasH, int(math.Round(float64(imgH)*scale/float64(cellH)))))
 
-	popW := max(min(maxW, minPopupCols), canvasW+chromeCols)
-	popH := max(min(maxH, minPopupRows), canvasH+chromeRows)
+	popupW := max(min(maxW, minPopupCols), canvasW+chromeCols)
+	popupH := max(min(maxH, minPopupRows), canvasH+chromeRows)
 
-	return min(maxW, popW), min(maxH, popH), nil
+	return min(maxW, popupW), min(maxH, popupH), nil
 }
 
 func parseGrid(spec string) (int, int, error) {
@@ -702,7 +702,7 @@ func versionText() string {
 }
 
 // renderError reports err on errOut and returns the exit code for it.
-func renderError(errOut io.Writer, cmd *cobra.Command, err error, color bool) int {
+func renderError(errOut io.Writer, cmd *cobra.Command, err error, useColor bool) int {
 	switch {
 	case err == nil, errors.Is(err, syscall.EPIPE):
 		return exitOK
@@ -711,11 +711,11 @@ func renderError(errOut io.Writer, cmd *cobra.Command, err error, color bool) in
 	}
 
 	prefix := "kiv:"
-	if color {
+	if useColor {
 		prefix = styleError + prefix + styleReset
 	}
 
-	uErr, ok := errors.AsType[usageError](err)
+	usageErr, ok := errors.AsType[usageError](err)
 	if !ok {
 		_, _ = fmt.Fprintf(errOut, "%s %v\n", prefix, err) // there is nowhere left to report to
 
@@ -723,11 +723,11 @@ func renderError(errOut io.Writer, cmd *cobra.Command, err error, color bool) in
 	}
 
 	hint := fmt.Sprintf("Run '%s --help' for details.", cmd.CommandPath())
-	if color {
+	if useColor {
 		hint = styleDim + hint + styleReset
 	}
 
-	_, _ = fmt.Fprintf(errOut, "%s %v\n\nUsage: %s\n\n%s\n", prefix, uErr, cmd.UseLine(), hint)
+	_, _ = fmt.Fprintf(errOut, "%s %v\n\nUsage: %s\n\n%s\n", prefix, usageErr, cmd.UseLine(), hint)
 
 	return exitUsage
 }

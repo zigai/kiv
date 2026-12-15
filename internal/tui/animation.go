@@ -11,7 +11,7 @@ import (
 
 type animTickMsg struct{ seq uint64 }
 
-func (v *viewer) restartAnimation(play bool) tea.Cmd {
+func (v *viewer) resetAnimation(play bool) tea.Cmd {
 	v.animFrame = 0
 	v.animLoops = 0
 	v.animPlaying = v.animated() && play
@@ -25,7 +25,7 @@ func (v *viewer) animated() bool {
 
 // scheduleFrame replaces any pending tick, so calling it also pauses the timer
 // when playback is off or an overlay covers the image. The timer of a frame that
-// is still being rendered starts once handleFrameUploaded receives it.
+// is still being encoded starts once handleFrameEncoded receives it.
 func (v *viewer) scheduleFrame() tea.Cmd {
 	v.animSeq++
 
@@ -53,7 +53,7 @@ func (v *viewer) prepareNextFrame() tea.Cmd {
 		return nil
 	}
 
-	return v.startFrameUpload(key)
+	return v.startFrameEncode(key)
 }
 
 func (v *viewer) nextFrameKey() (uploadKey, bool) {
@@ -107,7 +107,7 @@ func (v *viewer) play() tea.Cmd {
 	status := v.setStatus("playing")
 
 	if v.active.LoopCount > 0 && v.animLoops >= v.active.LoopCount {
-		return tea.Batch(v.restartAnimation(true), status)
+		return tea.Batch(v.resetAnimation(true), status)
 	}
 
 	v.animPlaying = true
@@ -130,7 +130,7 @@ func (v *viewer) restartPlayback() tea.Cmd {
 		return nil
 	}
 
-	return tea.Batch(v.restartAnimation(true), v.setStatus("playing"))
+	return tea.Batch(v.resetAnimation(true), v.setStatus("playing"))
 }
 
 func (v *viewer) stepFrame(delta int) tea.Cmd {

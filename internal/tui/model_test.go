@@ -82,7 +82,7 @@ func newBubbleSession(t *testing.T, opts tui.Options) *session {
 	return newSession(t, opts)
 }
 
-func (s *session) run(cmd tea.Cmd) {
+func (s *session) start(cmd tea.Cmd) {
 	if cmd != nil {
 		go func() { s.inbox <- cmd() }()
 	}
@@ -97,7 +97,7 @@ func (s *session) handle(msg tea.Msg) {
 		fmt.Fprint(&s.raw, msg.Msg)
 	case tea.BatchMsg:
 		for _, cmd := range msg {
-			s.run(cmd)
+			s.start(cmd)
 		}
 	default:
 		// tea.Sequence produces an unexported slice of commands.
@@ -117,7 +117,7 @@ func (s *session) handle(msg tea.Msg) {
 		var cmd tea.Cmd
 
 		s.model, cmd = s.model.Update(msg)
-		s.run(cmd)
+		s.start(cmd)
 
 		if model, ok := s.model.(tui.Model); ok && model.NeedsPaint() {
 			s.handle(tui.FrameFlushedMsg{})
@@ -237,7 +237,7 @@ func keyPress(key string) tea.KeyPressMsg {
 	return tea.KeyPressMsg{Code: []rune(key)[0], Text: key}
 }
 
-func fakeLoader(
+func stubLoader(
 	dims map[string][2]int,
 ) func(context.Context, string) (*media.Image, error) {
 	return func(_ context.Context, path string) (*media.Image, error) {
@@ -263,7 +263,7 @@ func galleryOptions(count int) tui.Options {
 		dims[path] = [2]int{200, 200}
 	}
 
-	opts.Loader = fakeLoader(dims)
+	opts.Loader = stubLoader(dims)
 
 	return opts
 }
@@ -770,7 +770,7 @@ func TestSingleUploadCachedAcrossZoomPanAndCompare(t *testing.T) {
 		paths := []string{"/tmp/before.png", "/tmp/after.png"}
 		s := newBubbleSession(t, tui.Options{
 			Paths: paths,
-			Loader: fakeLoader(map[string][2]int{
+			Loader: stubLoader(map[string][2]int{
 				paths[0]: {1600, 900},
 				paths[1]: {1600, 900},
 			}),
@@ -985,7 +985,7 @@ func TestFitWidthAndHeight(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		s := newBubbleSession(t, tui.Options{
 			Paths:  []string{"tall.png"},
-			Loader: fakeLoader(map[string][2]int{"tall.png": {1000, 4000}}),
+			Loader: stubLoader(map[string][2]int{"tall.png": {1000, 4000}}),
 		})
 		s.resize(102, 43) // 100x40 cells, 1000x800 pixels
 
@@ -1305,7 +1305,7 @@ func TestPickerJumpsAndFilters(t *testing.T) {
 				"/pics/alpha.png", "/pics/beta.png", "/pics/trip/Gamma.png", "/pics/shot2.png",
 			},
 			Loader: func(ctx context.Context, path string) (*media.Image, error) {
-				return fakeLoader(map[string][2]int{path: {100, 100}})(ctx, path)
+				return stubLoader(map[string][2]int{path: {100, 100}})(ctx, path)
 			},
 		}
 		s := newBubbleSession(t, opts)
@@ -1684,7 +1684,7 @@ func TestBorderlessUsesWholeTerminal(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		s := newBubbleSession(t, tui.Options{
 			Paths:   []string{"full.png"},
-			Loader:  fakeLoader(map[string][2]int{"full.png": {800, 480}}),
+			Loader:  stubLoader(map[string][2]int{"full.png": {800, 480}}),
 			Trasher: func(context.Context, string) error { return nil },
 		})
 		s.resize(80, 24)
@@ -1719,7 +1719,7 @@ func TestResizeRedetectsCellPixels(t *testing.T) {
 		cellW, cellH := 10, 20
 		s := newBubbleSession(t, tui.Options{
 			Paths:        []string{"a.png"},
-			Loader:       fakeLoader(map[string][2]int{"a.png": {1000, 1000}}),
+			Loader:       stubLoader(map[string][2]int{"a.png": {1000, 1000}}),
 			CellDetector: func() (int, int) { return cellW, cellH },
 		})
 		requireContains(t, s.resize(102, 43), "c=80,r=40")
@@ -1782,7 +1782,7 @@ func TestHostileFileNameCannotInjectSequences(t *testing.T) {
 		path := "/pics/evil\x1b]0;owned\x07\n.png"
 		s := newBubbleSession(t, tui.Options{
 			Paths:  []string{path},
-			Loader: fakeLoader(map[string][2]int{path: {100, 100}}),
+			Loader: stubLoader(map[string][2]int{path: {100, 100}}),
 		})
 		s.resize(80, 24)
 
@@ -1805,7 +1805,7 @@ func TestKnownSizeStartsBeforeFirstResize(t *testing.T) {
 		opts.Width, opts.Height = 80, 30
 		opts.WriteRaw = func(seq string) { written.WriteString(seq) }
 		s := newBubbleSession(t, opts)
-		s.run(s.model.Init())
+		s.start(s.model.Init())
 		s.advance(paintWait)
 		requireContains(t, s.footer(), "200×200")
 
@@ -1847,7 +1847,7 @@ func TestQuitFastClearsImagesFirst(t *testing.T) {
 				opts.WriteRaw = func(seq string) { events = append(events, seq) }
 				opts.QuitFast = func() { events = append(events, "quit") }
 				s := newBubbleSession(t, opts)
-				s.run(s.model.Init())
+				s.start(s.model.Init())
 				s.settle()
 
 				if test.painted {
@@ -1899,7 +1899,7 @@ func TestInitialLoadIsNotRepeated(t *testing.T) {
 				}
 
 				s := newBubbleSession(t, opts)
-				s.run(s.model.Init())
+				s.start(s.model.Init())
 
 				if test.pending {
 					s.settle()
@@ -1943,7 +1943,7 @@ func TestSiblingsJoinSingleImage(t *testing.T) {
 				siblings := make(chan []string, 1)
 				opts.SiblingsLoad = siblings
 				s := newBubbleSession(t, opts)
-				s.run(s.model.Init())
+				s.start(s.model.Init())
 				s.resize(80, 30)
 
 				if test.closed {
@@ -1970,7 +1970,7 @@ func TestSiblingsJoinSingleImage(t *testing.T) {
 			siblings := make(chan []string, 1)
 			opts.SiblingsLoad = siblings
 			s := newBubbleSession(t, opts)
-			s.run(s.model.Init())
+			s.start(s.model.Init())
 			s.resize(80, 30)
 
 			siblings <- gallery
@@ -2104,7 +2104,7 @@ func TestMaxUploadBytesDownscalesUploadAndScalesCrop(t *testing.T) {
 	})
 }
 
-func TestMaxUploadDimDownscalesTallImageAndScalesCrop(t *testing.T) {
+func TestMaxUploadDimensionDownscalesTallImageAndScalesCrop(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		opts := bytesOptions(
 			map[string][]byte{
@@ -2125,7 +2125,7 @@ func TestMaxUploadDimDownscalesTallImageAndScalesCrop(t *testing.T) {
 	})
 }
 
-func TestMaxUploadDimSkipsDirectFileUploadOnLocalTransport(t *testing.T) {
+func TestMaxUploadDimensionSkipsDirectFileUploadOnLocalTransport(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		path := filepath.Join(t.TempDir(), "wide.png")
 		if err := os.WriteFile(
@@ -2137,11 +2137,11 @@ func TestMaxUploadDimSkipsDirectFileUploadOnLocalTransport(t *testing.T) {
 		}
 
 		opts := tui.Options{
-			Paths:          []string{path},
-			LocalTransport: true,
-			MaxUploadDim:   100,
-			CellW:          10,
-			CellH:          20,
+			Paths:              []string{path},
+			LocalTransport:     true,
+			MaxUploadDimension: 100,
+			CellW:              10,
+			CellH:              20,
 		}
 		s := newBubbleSession(t, opts)
 		raw := s.resize(80, 30)
@@ -2255,7 +2255,7 @@ func TestNoConfirmTrashDeletesImmediately(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		opts := tui.Options{
 			Paths:  []string{tui.StdinPath},
-			Loader: fakeLoader(map[string][2]int{tui.StdinPath: {10, 10}}),
+			Loader: stubLoader(map[string][2]int{tui.StdinPath: {10, 10}}),
 			Trasher: func(context.Context, string) error {
 				t.Error("stdin must not be trashed")
 
@@ -2275,7 +2275,7 @@ func TestCustomZoomAndPanSteps(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		newTall := func(opts tui.Options) *session {
 			opts.Paths = []string{"tall.png"}
-			opts.Loader = fakeLoader(map[string][2]int{"tall.png": {1000, 4000}})
+			opts.Loader = stubLoader(map[string][2]int{"tall.png": {1000, 4000}})
 			s := newBubbleSession(t, opts)
 			s.resize(102, 43) // 100x40 cells, 1000x800 pixels
 
@@ -2721,7 +2721,7 @@ func viewerKeys(bindings map[string][]string) *config.KeysConfig {
 func tallOptions(keys *config.KeysConfig) tui.Options {
 	return tui.Options{
 		Paths:  []string{"tall.png"},
-		Loader: fakeLoader(map[string][2]int{"tall.png": {1000, 4000}}),
+		Loader: stubLoader(map[string][2]int{"tall.png": {1000, 4000}}),
 		Keys:   keys,
 	}
 }
@@ -3099,7 +3099,7 @@ func TestTrashNowSkipsConfirmationButNotTheStdinGuard(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		opts := tui.Options{
 			Paths:  []string{tui.StdinPath},
-			Loader: fakeLoader(map[string][2]int{tui.StdinPath: {10, 10}}),
+			Loader: stubLoader(map[string][2]int{tui.StdinPath: {10, 10}}),
 			Keys:   viewerKeys(map[string][]string{"trash_now": {"9"}}),
 			Trasher: func(context.Context, string) error {
 				t.Error("stdin must not be trashed")

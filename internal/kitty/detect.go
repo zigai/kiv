@@ -34,11 +34,11 @@ var (
 
 type Protocol int
 
-// TerminalCaps describes how kiv can draw on a terminal. Protocol is never
+// TerminalCapabilities describes how kiv can draw on a terminal. Protocol is never
 // [ProtocolAuto].
-type TerminalCaps struct {
-	Protocol       Protocol
-	LocalTransport bool
+type TerminalCapabilities struct {
+	Protocol               Protocol
+	SupportsLocalTransport bool
 }
 
 func (p Protocol) String() string {
@@ -68,16 +68,16 @@ func ParseProtocol(s string) (Protocol, error) {
 // fd and reports whether the terminal can read shared memory uploads, asking
 // the terminal at most once. It consumes pending input on fd, so call it before
 // anything else reads the terminal.
-func ProbeTerminal(fd int, requested Protocol, framing Framing) TerminalCaps {
+func ProbeTerminal(fd int, requested Protocol, framing Framing) TerminalCapabilities {
 	local := SupportsLocalTransport(framing)
 
 	switch requested {
 	case ProtocolHalfblock:
-		return TerminalCaps{Protocol: ProtocolHalfblock, LocalTransport: false}
+		return TerminalCapabilities{Protocol: ProtocolHalfblock, SupportsLocalTransport: false}
 	case ProtocolKitty:
-		return TerminalCaps{
-			Protocol:       ProtocolKitty,
-			LocalTransport: local && probeLocalTransport(fd),
+		return TerminalCapabilities{
+			Protocol:               ProtocolKitty,
+			SupportsLocalTransport: local && probeLocalTransport(fd),
 		}
 	case ProtocolAuto:
 	}
@@ -85,16 +85,22 @@ func ProbeTerminal(fd int, requested Protocol, framing Framing) TerminalCaps {
 	// Inside tmux, DetectTmux picks direct framing only when tmux itself
 	// handles Kitty images.
 	if os.Getenv("TMUX") != "" && framing == FramingDirect {
-		return TerminalCaps{Protocol: ProtocolKitty, LocalTransport: false}
+		return TerminalCapabilities{Protocol: ProtocolKitty, SupportsLocalTransport: false}
 	}
 
 	if !local {
-		return TerminalCaps{Protocol: detectProtocol(fd, framing), LocalTransport: false}
+		return TerminalCapabilities{
+			Protocol:               probeProtocol(fd, framing),
+			SupportsLocalTransport: false,
+		}
 	}
 
-	name, err := createShmProbe()
+	name, err := createSHMProbe()
 	if err != nil {
-		return TerminalCaps{Protocol: detectProtocol(fd, framing), LocalTransport: false}
+		return TerminalCapabilities{
+			Protocol:               probeProtocol(fd, framing),
+			SupportsLocalTransport: false,
+		}
 	}
 
 	// Terminals without shared memory support leave the object behind.
@@ -104,10 +110,10 @@ func ProbeTerminal(fd int, requested Protocol, framing Framing) TerminalCaps {
 	localOK := bytes.Contains(resp, []byte(localProbeOK))
 
 	if localOK || bytes.Contains(resp, []byte(graphicsOK)) {
-		return TerminalCaps{Protocol: ProtocolKitty, LocalTransport: localOK}
+		return TerminalCapabilities{Protocol: ProtocolKitty, SupportsLocalTransport: localOK}
 	}
 
-	return TerminalCaps{Protocol: ProtocolHalfblock, LocalTransport: false}
+	return TerminalCapabilities{Protocol: ProtocolHalfblock, SupportsLocalTransport: false}
 }
 
 func ParseProtocolResponse(resp []byte) Protocol {
@@ -118,7 +124,7 @@ func ParseProtocolResponse(resp []byte) Protocol {
 	return ProtocolHalfblock
 }
 
-func detectProtocol(fd int, framing Framing) Protocol {
+func probeProtocol(fd int, framing Framing) Protocol {
 	return ParseProtocolResponse(queryTerminal(fd, wrap(graphicsQuery, framing), framing))
 }
 

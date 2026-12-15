@@ -36,13 +36,13 @@ const (
 	kittyEventRepeat  = 2
 	kittyEventRelease = 3
 
-	mouseShift  = 0b0000_0100
-	mouseAlt    = 0b0000_1000
-	mouseCtrl   = 0b0001_0000
-	mouseMotion = 0b0010_0000
-	mouseWheel  = 0b0100_0000
-	mouseExtra  = 0b1000_0000
-	mouseButton = 0b0000_0011
+	mouseShift      = 0b0000_0100
+	mouseAlt        = 0b0000_1000
+	mouseCtrl       = 0b0001_0000
+	mouseMotion     = 0b0010_0000
+	mouseWheel      = 0b0100_0000
+	mouseExtra      = 0b1000_0000
+	mouseButtonMask = 0b0000_0011
 
 	x10MouseLen    = 3
 	x10MouseOffset = 32
@@ -245,7 +245,7 @@ func decodeInput(buf []byte) (int, tea.Msg) {
 	case b == byteEsc:
 		return decodeEscape(buf)
 	case b < ' ' || b == byteDel:
-		return 1, controlKey(b)
+		return 1, controlByteKey(b)
 	case b < utf8.RuneSelf:
 		return 1, printableKey(rune(b))
 	}
@@ -262,7 +262,7 @@ func decodeInput(buf []byte) (int, tea.Msg) {
 	return n, newKey(r, 0, string(r))
 }
 
-func controlKey(b byte) tea.KeyPressMsg {
+func controlByteKey(b byte) tea.KeyPressMsg {
 	switch b {
 	case '\b', byteDel:
 		return newKey(tea.KeyBackspace, 0, "")
@@ -496,10 +496,10 @@ func (s csiSequence) message() tea.Msg {
 		return nil
 	}
 
-	return s.modified(newKey(key.code, key.mod, ""))
+	return s.withModifiers(newKey(key.code, key.mod, ""))
 }
 
-func (s csiSequence) modified(k tea.KeyPressMsg) tea.Msg {
+func (s csiSequence) withModifiers(k tea.KeyPressMsg) tea.Msg {
 	if mod := s.param(1, 0, 1); mod > 1 {
 		k.Mod |= tea.KeyMod(mod - 1)
 	}
@@ -532,7 +532,7 @@ func (s csiSequence) tildeKey() tea.Msg {
 			return nil
 		}
 
-		return s.modified(newKey(code, 0, ""))
+		return s.withModifiers(newKey(code, 0, ""))
 	}
 }
 
@@ -669,22 +669,29 @@ func (s csiSequence) sgrMouse() tea.Msg {
 		return nil
 	}
 
-	mouse, _, motion := decodeMouseButton(s.param(0, 0, 0))
-	mouse.X = s.param(1, 0, 1) - 1
-	mouse.Y = s.param(2, 0, 1) - 1
+	decoded := decodeMouseButton(s.param(0, 0, 0))
+	decoded.mouse.X = s.param(1, 0, 1) - 1
+	decoded.mouse.Y = s.param(2, 0, 1) - 1
+	decoded.released = s.final == 'm'
 
-	return mouseMessage(mouse, motion, s.final == 'm')
+	return mouseMessage(decoded)
 }
 
 func x10Mouse(raw []byte) tea.Msg {
-	mouse, released, motion := decodeMouseButton(max(int(raw[0])-x10MouseOffset, 0))
-	mouse.X = int(raw[1]) - x10MouseOffset - 1
-	mouse.Y = int(raw[2]) - x10MouseOffset - 1
+	decoded := decodeMouseButton(max(int(raw[0])-x10MouseOffset, 0))
+	decoded.mouse.X = int(raw[1]) - x10MouseOffset - 1
+	decoded.mouse.Y = int(raw[2]) - x10MouseOffset - 1
 
-	return mouseMessage(mouse, motion, released)
+	return mouseMessage(decoded)
 }
 
-func decodeMouseButton(b int) (tea.Mouse, bool, bool) {
+type decodedMouse struct {
+	mouse    tea.Mouse
+	released bool
+	isMotion bool
+}
+
+func decodeMouseButton(b int) decodedMouse {
 	mouse := tea.Mouse{X: 0, Y: 0, Button: tea.MouseNone, Mod: 0}
 	released := false
 
@@ -702,32 +709,36 @@ func decodeMouseButton(b int) (tea.Mouse, bool, bool) {
 
 	switch {
 	case b&mouseExtra != 0:
-		mouse.Button = tea.MouseBackward + tea.MouseButton(b&mouseButton)
+		mouse.Button = tea.MouseBackward + tea.MouseButton(b&mouseButtonMask)
 	case b&mouseWheel != 0:
-		mouse.Button = tea.MouseWheelUp + tea.MouseButton(b&mouseButton)
-	case b&mouseButton == mouseButton:
+		mouse.Button = tea.MouseWheelUp + tea.MouseButton(b&mouseButtonMask)
+	case b&mouseButtonMask == mouseButtonMask:
 		// X10 reports releases without the button.
 		released = true
 	default:
-		mouse.Button = tea.MouseLeft + tea.MouseButton(b&mouseButton)
+		mouse.Button = tea.MouseLeft + tea.MouseButton(b&mouseButtonMask)
 	}
 
-	return mouse, released, b&mouseMotion != 0 && !isWheel(mouse.Button)
+	return decodedMouse{
+		mouse:    mouse,
+		released: released,
+		isMotion: b&mouseMotion != 0 && !isWheel(mouse.Button),
+	}
 }
 
 func isWheel(button tea.MouseButton) bool {
 	return button >= tea.MouseWheelUp && button <= tea.MouseWheelRight
 }
 
-func mouseMessage(mouse tea.Mouse, motion bool, released bool) tea.Msg {
+func mouseMessage(decoded decodedMouse) tea.Msg {
 	switch {
-	case isWheel(mouse.Button):
-		return tea.MouseWheelMsg(mouse)
-	case motion:
-		return tea.MouseMotionMsg(mouse)
-	case released:
-		return tea.MouseReleaseMsg(mouse)
+	case isWheel(decoded.mouse.Button):
+		return tea.MouseWheelMsg(decoded.mouse)
+	case decoded.isMotion:
+		return tea.MouseMotionMsg(decoded.mouse)
+	case decoded.released:
+		return tea.MouseReleaseMsg(decoded.mouse)
 	default:
-		return tea.MouseClickMsg(mouse)
+		return tea.MouseClickMsg(decoded.mouse)
 	}
 }

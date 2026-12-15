@@ -234,16 +234,16 @@ func TestStartIndexMustExist(t *testing.T) {
 	}
 
 	var (
-		options rootOptions
-		viewer  tui.Options
+		opts   rootOptions
+		viewer tui.Options
 	)
 
-	cmd := options.command()
+	cmd := opts.command()
 	if err := cmd.ParseFlags([]string{"--index", "1"}); err != nil {
 		t.Fatal(err)
 	}
 
-	if err := options.selectImages(t.Context(), &viewer, cmd, []string{dir}, nil); err != nil {
+	if err := opts.selectImages(t.Context(), &viewer, cmd, []string{dir}, nil); err != nil {
 		t.Fatal(err)
 	}
 
@@ -265,17 +265,17 @@ func TestNoGalleryKeepsOnlyTheNamedImage(t *testing.T) {
 		want  int
 	}{{nil, 2}, {[]string{"--no-gallery"}, 1}} {
 		var (
-			options rootOptions
-			viewer  tui.Options
+			opts   rootOptions
+			viewer tui.Options
 		)
 
-		cmd := options.command()
+		cmd := opts.command()
 		if err := cmd.ParseFlags(test.flags); err != nil {
 			t.Fatal(err)
 		}
 
 		imagePath := filepath.Join(dir, "a.png")
-		if err := options.selectImages(
+		if err := opts.selectImages(
 			t.Context(),
 			&viewer,
 			cmd,
@@ -310,7 +310,7 @@ func TestRenderError(t *testing.T) {
 		name     string
 		canceled bool
 		err      error
-		color    bool
+		useColor bool
 		code     int
 		want     string
 	}{
@@ -337,7 +337,7 @@ func TestRenderError(t *testing.T) {
 			cmd.SetOut(&stdout)
 			cmd.SetContext(ctx)
 
-			code := renderError(&stderr, cmd, test.err, test.color)
+			code := renderError(&stderr, cmd, test.err, test.useColor)
 			if code != test.code || stderr.String() != test.want || stdout.Len() != 0 {
 				t.Fatalf("code = %d, stderr = %q, stdout = %q", code, &stderr, &stdout)
 			}
@@ -416,7 +416,7 @@ func executeRootCommand(args ...string) (string, string, error) {
 }
 
 func executeRootCommandWithInput(stdin io.Reader, args ...string) (string, string, error) {
-	stdout, stderr, _, err := executeC(stdin, args...)
+	stdout, stderr, _, err := executeCommand(stdin, args...)
 
 	return stdout, stderr, err
 }
@@ -425,7 +425,7 @@ func executeRootCommandWithInput(stdin io.Reader, args ...string) (string, strin
 func runCLI(t *testing.T, stdin io.Reader, args ...string) (string, string, int) {
 	t.Helper()
 
-	stdout, stderr, cmd, err := executeC(stdin, args...)
+	stdout, stderr, cmd, err := executeCommand(stdin, args...)
 
 	var rendered bytes.Buffer
 
@@ -434,7 +434,7 @@ func runCLI(t *testing.T, stdin io.Reader, args ...string) (string, string, int)
 	return stdout, stderr + rendered.String(), code
 }
 
-func executeC(stdin io.Reader, args ...string) (string, string, *cobra.Command, error) {
+func executeCommand(stdin io.Reader, args ...string) (string, string, *cobra.Command, error) {
 	var (
 		stdout bytes.Buffer
 		stderr bytes.Buffer
@@ -632,23 +632,23 @@ func TestDiscoveryFlagsSelectAndOrderImages(t *testing.T) {
 		{[]string{"-r", "--sort=size", "--reverse"}, []string{"b.png", "a.png", "sub/c.png"}},
 	} {
 		var (
-			options rootOptions
-			viewer  tui.Options
+			opts   rootOptions
+			viewer tui.Options
 		)
 
-		cmd := options.command()
+		cmd := opts.command()
 		if err := cmd.ParseFlags(test.flags); err != nil {
 			t.Fatalf("%v: parse flags: %v", test.flags, err)
 		}
 
-		settings, err := options.viewerSettings()
+		settings, err := opts.viewerSettings()
 		if err != nil {
 			t.Fatalf("%v: settings: %v", test.flags, err)
 		}
 
-		options.settings = settings
+		opts.settings = settings
 
-		err = options.selectImages(t.Context(), &viewer, cmd, []string{dir}, nil)
+		err = opts.selectImages(t.Context(), &viewer, cmd, []string{dir}, nil)
 		if err != nil {
 			t.Fatalf("%v: select images: %v", test.flags, err)
 		}
@@ -1035,8 +1035,8 @@ func TestHelpListsListKeysUnderConfig(t *testing.T) {
 		t.Fatalf("--help is missing Config: in:\n%s", stdout)
 	}
 
-	config, _, _ := strings.Cut(afterConfig, "\n\n")
-	if !strings.Contains(config, "--list-keys") {
-		t.Errorf("--list-keys is not under Config: in:\n%s", config)
+	configSection, _, _ := strings.Cut(afterConfig, "\n\n")
+	if !strings.Contains(configSection, "--list-keys") {
+		t.Errorf("--list-keys is not under Config: in:\n%s", configSection)
 	}
 }

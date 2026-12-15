@@ -23,8 +23,8 @@ func TestCopyImagePNGRejectsEmptyData(t *testing.T) {
 	}
 
 	for _, data := range [][]byte{nil, {}} {
-		if err := copyImageWith(t.Context(), system, data); !errors.Is(err, ErrEmptyImage) {
-			t.Errorf("copyImageWith(%v) = %v, want ErrEmptyImage", data, err)
+		if err := system.copyImagePNG(t.Context(), data); !errors.Is(err, ErrEmptyImage) {
+			t.Errorf("copyImagePNG(%v) = %v, want ErrEmptyImage", data, err)
 		}
 	}
 }
@@ -76,8 +76,8 @@ func TestCopyImageSelectsClipboardTool(t *testing.T) {
 				},
 			}
 
-			if err := copyImageWith(t.Context(), system, data); !errors.Is(err, test.wantErr) {
-				t.Fatalf("copyImageWith error = %v, want %v", err, test.wantErr)
+			if err := system.copyImagePNG(t.Context(), data); !errors.Is(err, test.wantErr) {
+				t.Fatalf("copyImagePNG error = %v, want %v", err, test.wantErr)
 			}
 
 			if !slices.Equal(got, test.want) {
@@ -87,7 +87,7 @@ func TestCopyImageSelectsClipboardTool(t *testing.T) {
 	}
 }
 
-func TestCopyImageCancelled(t *testing.T) {
+func TestCopyImageCanceled(t *testing.T) {
 	dir := t.TempDir()
 	log := filepath.Join(dir, "log")
 	script := filepath.Join(dir, "xclip")
@@ -110,9 +110,9 @@ func TestCopyImageCancelled(t *testing.T) {
 		ctx, cancel := context.WithCancel(t.Context())
 		cancel()
 
-		err := copyImageWith(ctx, system, []byte("png data"))
+		err := system.copyImagePNG(ctx, []byte("png data"))
 		if !errors.Is(err, context.Canceled) {
-			t.Errorf("copyImageWith error = %v, want context.Canceled", err)
+			t.Errorf("copyImagePNG error = %v, want context.Canceled", err)
 		}
 
 		assertMissing(t, log)
@@ -123,9 +123,9 @@ func TestCopyImageCancelled(t *testing.T) {
 		defer time.AfterFunc(100*time.Millisecond, cancel).Stop()
 
 		// The tool's own timeout would report DeadlineExceeded instead.
-		err := copyImageWith(ctx, system, []byte("png data"))
+		err := system.copyImagePNG(ctx, []byte("png data"))
 		if !errors.Is(err, context.Canceled) {
-			t.Errorf("copyImageWith error = %v, want context.Canceled", err)
+			t.Errorf("copyImagePNG error = %v, want context.Canceled", err)
 		}
 	})
 }
@@ -154,8 +154,8 @@ func TestCopyImageDarwinRemovesTemporaryFile(t *testing.T) {
 				},
 			}
 
-			if err := copyImageWith(t.Context(), system, data); !errors.Is(err, runErr) {
-				t.Fatalf("copyImageWith error = %v, want %v", err, runErr)
+			if err := system.copyImagePNG(t.Context(), data); !errors.Is(err, runErr) {
+				t.Fatalf("copyImagePNG error = %v, want %v", err, runErr)
 			}
 
 			entries, err := os.ReadDir(filepath.Join(cache, "kiv"))

@@ -558,8 +558,8 @@ func TestStaticPNGDecodesOnceUnderConcurrentUse(t *testing.T) {
 	})
 }
 
-func TestRenderCappedRespectsMaxDimAndMaxBytes(t *testing.T) {
-	t.Run("tall image capped by MaxDim even when pixels fit MaxBytes", func(t *testing.T) {
+func TestRenderCappedRespectsMaxDimensionAndMaxBytes(t *testing.T) {
+	t.Run("tall image capped by MaxDimension even when pixels fit MaxBytes", func(t *testing.T) {
 		src := image.NewRGBA(image.Rect(0, 0, 100, 1000))
 		img, _ := loadPNG(t, src)
 
@@ -567,7 +567,7 @@ func TestRenderCappedRespectsMaxDimAndMaxBytes(t *testing.T) {
 			0,
 			media.Transform{},
 			media.BackgroundDark,
-			media.RenderLimits{MaxDim: 500, MaxBytes: 100 * 1000 * 4},
+			media.RenderLimits{MaxDimension: 500, MaxBytes: 100 * 1000 * 4},
 		)
 		if err != nil {
 			t.Fatalf("RenderCapped: %v", err)
@@ -583,7 +583,7 @@ func TestRenderCappedRespectsMaxDimAndMaxBytes(t *testing.T) {
 		}
 	})
 
-	t.Run("wide image capped by MaxDim", func(t *testing.T) {
+	t.Run("wide image capped by MaxDimension", func(t *testing.T) {
 		src := image.NewRGBA(image.Rect(0, 0, 1000, 100))
 		img, _ := loadPNG(t, src)
 
@@ -591,7 +591,7 @@ func TestRenderCappedRespectsMaxDimAndMaxBytes(t *testing.T) {
 			0,
 			media.Transform{},
 			media.BackgroundDark,
-			media.RenderLimits{MaxDim: 400},
+			media.RenderLimits{MaxDimension: 400},
 		)
 		if err != nil {
 			t.Fatalf("RenderCapped: %v", err)
@@ -602,18 +602,18 @@ func TestRenderCappedRespectsMaxDimAndMaxBytes(t *testing.T) {
 		}
 	})
 
-	t.Run("both MaxDim and MaxBytes enforced", func(t *testing.T) {
+	t.Run("both MaxDimension and MaxBytes enforced", func(t *testing.T) {
 		src := image.NewRGBA(image.Rect(0, 0, 400, 1000))
 		img, _ := loadPNG(t, src)
-		limits := media.RenderLimits{MaxDim: 500, MaxBytes: 100 * 200 * 4}
+		limits := media.RenderLimits{MaxDimension: 500, MaxBytes: 100 * 200 * 4}
 
 		w, h, data, err := img.RenderCapped(0, media.Transform{}, media.BackgroundDark, limits)
 		if err != nil {
 			t.Fatalf("RenderCapped: %v", err)
 		}
 
-		if w > limits.MaxDim || h > limits.MaxDim {
-			t.Fatalf("got %dx%d, exceeds MaxDim %d", w, h, limits.MaxDim)
+		if w > limits.MaxDimension || h > limits.MaxDimension {
+			t.Fatalf("got %dx%d, exceeds MaxDimension %d", w, h, limits.MaxDimension)
 		}
 
 		if int64(w)*int64(h)*4 > limits.MaxBytes {
@@ -633,7 +633,7 @@ func TestRenderCappedRespectsMaxDimAndMaxBytes(t *testing.T) {
 			0,
 			media.Transform{},
 			media.BackgroundDark,
-			media.RenderLimits{MaxDim: 100, MaxBytes: 100 * 100 * 4},
+			media.RenderLimits{MaxDimension: 100, MaxBytes: 100 * 100 * 4},
 		)
 		if err != nil {
 			t.Fatalf("RenderCapped: %v", err)
@@ -670,7 +670,7 @@ func TestRenderCappedRespectsMaxDimAndMaxBytes(t *testing.T) {
 	})
 }
 
-func TestRenderImageCappedDownscalesToMaxDim(t *testing.T) {
+func TestRenderImageCappedDownscalesToMaxDimension(t *testing.T) {
 	src := image.NewRGBA(image.Rect(0, 0, 60, 300))
 	img, _ := loadPNG(t, src)
 
@@ -678,7 +678,7 @@ func TestRenderImageCappedDownscalesToMaxDim(t *testing.T) {
 		0,
 		media.Transform{},
 		media.BackgroundDark,
-		media.RenderLimits{MaxDim: 150},
+		media.RenderLimits{MaxDimension: 150},
 	)
 	if size := got.Bounds().Size(); size != image.Pt(30, 150) {
 		t.Fatalf("RenderImageCapped size = %v, want 30x150", size)

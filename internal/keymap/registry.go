@@ -6,23 +6,23 @@ import (
 )
 
 const (
-	catSession    = "Session"
-	catZoom       = "Zoom & Fit"
-	catPan        = "Panning"
-	catGallery    = "Gallery"
-	catCompare    = "Compare"
-	catTransform  = "Transform"
-	catAppearance = "Appearance"
-	catAnimation  = "Animation"
-	catMarking    = "Marking"
-	catFiles      = "Files & Clipboard"
-	catOverlays   = "Overlays"
-	catScrolling  = "Scrolling"
-	catHelp       = "Help"
-	catInfo       = "Info"
-	catPicker     = "Picker"
-	catEditing    = "Editing"
-	catConfirm    = "Confirm"
+	categorySession    = "Session"
+	categoryZoom       = "Zoom & Fit"
+	categoryPan        = "Panning"
+	categoryGallery    = "Gallery"
+	categoryCompare    = "Compare"
+	categoryTransform  = "Transform"
+	categoryAppearance = "Appearance"
+	categoryAnimation  = "Animation"
+	categoryMarking    = "Marking"
+	categoryFiles      = "Files & Clipboard"
+	categoryOverlays   = "Overlays"
+	categoryScrolling  = "Scrolling"
+	categoryHelp       = "Help"
+	categoryInfo       = "Info"
+	categoryPicker     = "Picker"
+	categoryEditing    = "Editing"
+	categoryConfirm    = "Confirm"
 )
 
 type ActionSpec struct {
@@ -75,7 +75,7 @@ func LookupSpec(action Action) (ActionSpec, bool) {
 	return cloneSpec(registry[idx]), true
 }
 
-func LookupAction(scope Scope, name string) (ActionSpec, bool) {
+func LookupSpecByName(scope Scope, name string) (ActionSpec, bool) {
 	idx, ok := specByScopeName[scopedName{scope: scope, name: name}]
 	if !ok {
 		return emptySpec(), false
@@ -165,7 +165,7 @@ func scoped(
 	)
 }
 
-func vw(
+func viewerSpec(
 	action Action,
 	name string,
 	category string,
@@ -175,7 +175,7 @@ func vw(
 	return scoped(ScopeViewer, action, name, category, description, keys)
 }
 
-func ov(
+func overlaySpec(
 	action Action,
 	name string,
 	category string,
@@ -185,16 +185,16 @@ func ov(
 	return scoped(ScopeOverlay, action, name, category, description, keys)
 }
 
-func hp(
+func helpSpec(
 	action Action,
 	name string,
 	description string,
 	keys ...string,
 ) ActionSpec {
-	return scoped(ScopeHelp, action, name, catHelp, description, keys)
+	return scoped(ScopeHelp, action, name, categoryHelp, description, keys)
 }
 
-func pk(
+func pickerSpec(
 	action Action,
 	name string,
 	category string,
@@ -204,7 +204,7 @@ func pk(
 	return scoped(ScopePicker, action, name, category, description, keys)
 }
 
-func cf(
+func confirmSpec(
 	action Action,
 	name string,
 	category string,
@@ -236,17 +236,17 @@ func sessionSpecs() []ActionSpec {
 	quitScopes := []Scope{ScopeGlobal, ScopeViewer, ScopeOverlay, ScopePicker, ScopeConfirm}
 
 	return []ActionSpec{
-		multi(ActionQuit, "quit", catSession, "Exit viewer", quitScopes, map[Scope][]string{
+		multi(ActionQuit, "quit", categorySession, "Exit viewer", quitScopes, map[Scope][]string{
 			ScopeGlobal:  {"ctrl+c"},
 			ScopeViewer:  {"q", "esc"},
 			ScopeOverlay: {"q"},
 		}),
 		multi(
-			ActionQuitNoOutput, "quit_no_output", catSession,
+			ActionQuitNoOutput, "quit_no_output", categorySession,
 			"Exit without printing marked paths", quitScopes, nil,
 		),
 		multi(
-			ActionRedraw, "redraw", catSession, "Force full screen redraw",
+			ActionRedraw, "redraw", categorySession, "Force full screen redraw",
 			[]Scope{ScopeGlobal, ScopeViewer}, nil,
 		),
 	}
@@ -254,63 +254,104 @@ func sessionSpecs() []ActionSpec {
 
 func zoomSpecs() []ActionSpec {
 	return []ActionSpec{
-		vw(ActionZoomIn, "zoom_in", catZoom, "Zoom in", "+", "=", "z"),
-		vw(ActionZoomOut, "zoom_out", catZoom, "Zoom out", "-", "_"),
-		vw(ActionFit, "fit", catZoom, "Fit image to window", "0", "f"),
-		vw(ActionFitWidth, "fit_width", catZoom, "Fit image width", "w"),
-		vw(ActionFitHeight, "fit_height", catZoom, "Fit image height", "e"),
-		vw(ActionNative, "native", catZoom, "1:1 native pixels", "1"),
-		vw(ActionZoomInFine, "zoom_in_fine", catZoom, "Zoom in half-step"),
-		vw(ActionZoomOutFine, "zoom_out_fine", catZoom, "Zoom out half-step"),
-		vw(ActionZoomInCoarse, "zoom_in_coarse", catZoom, "Zoom in double-step"),
-		vw(ActionZoomOutCoarse, "zoom_out_coarse", catZoom, "Zoom out double-step"),
-		vw(ActionZoom50, "zoom_50", catZoom, "Set zoom to 50%"),
-		vw(ActionZoom200, "zoom_200", catZoom, "Set zoom to 200%"),
-		vw(ActionToggleFitNative, "toggle_fit_native", catZoom, "Toggle fit and 1:1 native"),
-		vw(ActionCycleFitMode, "cycle_fit_mode", catZoom, "Cycle fit mode"),
-		vw(ActionResetView, "reset_view", catZoom, "Reset zoom, pan, and transform"),
+		viewerSpec(ActionZoomIn, "zoom_in", categoryZoom, "Zoom in", "+", "=", "z"),
+		viewerSpec(ActionZoomOut, "zoom_out", categoryZoom, "Zoom out", "-", "_"),
+		viewerSpec(ActionFit, "fit", categoryZoom, "Fit image to window", "0", "f"),
+		viewerSpec(ActionFitWidth, "fit_width", categoryZoom, "Fit image width", "w"),
+		viewerSpec(ActionFitHeight, "fit_height", categoryZoom, "Fit image height", "e"),
+		viewerSpec(ActionNative, "native", categoryZoom, "1:1 native pixels", "1"),
+		viewerSpec(ActionZoomInFine, "zoom_in_fine", categoryZoom, "Zoom in half-step"),
+		viewerSpec(ActionZoomOutFine, "zoom_out_fine", categoryZoom, "Zoom out half-step"),
+		viewerSpec(ActionZoomInCoarse, "zoom_in_coarse", categoryZoom, "Zoom in double-step"),
+		viewerSpec(ActionZoomOutCoarse, "zoom_out_coarse", categoryZoom, "Zoom out double-step"),
+		viewerSpec(ActionZoom50, "zoom_50", categoryZoom, "Set zoom to 50%"),
+		viewerSpec(ActionZoom200, "zoom_200", categoryZoom, "Set zoom to 200%"),
+		viewerSpec(
+			ActionToggleFitNative,
+			"toggle_fit_native",
+			categoryZoom,
+			"Toggle fit and 1:1 native",
+		),
+		viewerSpec(ActionCycleFitMode, "cycle_fit_mode", categoryZoom, "Cycle fit mode"),
+		viewerSpec(ActionResetView, "reset_view", categoryZoom, "Reset zoom, pan, and transform"),
 	}
 }
 
 func panSpecs() []ActionSpec {
 	return []ActionSpec{
-		vw(
+		viewerSpec(
 			ActionPanLeftOrPrev,
 			"pan_left_or_prev",
-			catPan,
+			categoryPan,
 			"Pan left, or previous image",
 			"left",
 			"h",
 		),
-		vw(
+		viewerSpec(
 			ActionPanRightOrNext,
 			"pan_right_or_next",
-			catPan,
+			categoryPan,
 			"Pan right, or next image",
 			"right",
 			"l",
 		),
-		vw(ActionPanUp, "pan_up", catPan, "Pan up", "up", "k"),
-		vw(ActionPanDown, "pan_down", catPan, "Pan down", "down", "j"),
-		vw(ActionFinePanLeft, "fine_pan_left", catPan, "Fine pan left", "H", "shift+left"),
-		vw(ActionFinePanRight, "fine_pan_right", catPan, "Fine pan right", "L", "shift+right"),
-		vw(ActionFinePanUp, "fine_pan_up", catPan, "Fine pan up", "K", "shift+up"),
-		vw(ActionFinePanDown, "fine_pan_down", catPan, "Fine pan down", "J", "shift+down"),
-		vw(ActionPanLeft, "pan_left", catPan, "Pan left only"),
-		vw(ActionPanRight, "pan_right", catPan, "Pan right only"),
-		vw(ActionPanHalfPageUp, "pan_half_page_up", catPan, "Pan up half canvas"),
-		vw(ActionPanHalfPageDown, "pan_half_page_down", catPan, "Pan down half canvas"),
-		vw(ActionPanHalfPageLeft, "pan_half_page_left", catPan, "Pan left half canvas"),
-		vw(ActionPanHalfPageRight, "pan_half_page_right", catPan, "Pan right half canvas"),
-		vw(ActionPanPageUp, "pan_page_up", catPan, "Pan up full canvas"),
-		vw(ActionPanPageDown, "pan_page_down", catPan, "Pan down full canvas"),
-		vw(ActionPanPageLeft, "pan_page_left", catPan, "Pan left full canvas"),
-		vw(ActionPanPageRight, "pan_page_right", catPan, "Pan right full canvas"),
-		vw(ActionPanEdgeLeft, "pan_edge_left", catPan, "Pan to left edge"),
-		vw(ActionPanEdgeRight, "pan_edge_right", catPan, "Pan to right edge"),
-		vw(ActionPanEdgeTop, "pan_edge_top", catPan, "Pan to top edge"),
-		vw(ActionPanEdgeBottom, "pan_edge_bottom", catPan, "Pan to bottom edge"),
-		vw(ActionPanCenter, "pan_center", catPan, "Center pan without changing zoom"),
+		viewerSpec(ActionPanUp, "pan_up", categoryPan, "Pan up", "up", "k"),
+		viewerSpec(ActionPanDown, "pan_down", categoryPan, "Pan down", "down", "j"),
+		viewerSpec(
+			ActionFinePanLeft,
+			"fine_pan_left",
+			categoryPan,
+			"Fine pan left",
+			"H",
+			"shift+left",
+		),
+		viewerSpec(
+			ActionFinePanRight,
+			"fine_pan_right",
+			categoryPan,
+			"Fine pan right",
+			"L",
+			"shift+right",
+		),
+		viewerSpec(ActionFinePanUp, "fine_pan_up", categoryPan, "Fine pan up", "K", "shift+up"),
+		viewerSpec(
+			ActionFinePanDown,
+			"fine_pan_down",
+			categoryPan,
+			"Fine pan down",
+			"J",
+			"shift+down",
+		),
+		viewerSpec(ActionPanLeft, "pan_left", categoryPan, "Pan left only"),
+		viewerSpec(ActionPanRight, "pan_right", categoryPan, "Pan right only"),
+		viewerSpec(ActionPanHalfPageUp, "pan_half_page_up", categoryPan, "Pan up half canvas"),
+		viewerSpec(
+			ActionPanHalfPageDown,
+			"pan_half_page_down",
+			categoryPan,
+			"Pan down half canvas",
+		),
+		viewerSpec(
+			ActionPanHalfPageLeft,
+			"pan_half_page_left",
+			categoryPan,
+			"Pan left half canvas",
+		),
+		viewerSpec(
+			ActionPanHalfPageRight,
+			"pan_half_page_right",
+			categoryPan,
+			"Pan right half canvas",
+		),
+		viewerSpec(ActionPanPageUp, "pan_page_up", categoryPan, "Pan up full canvas"),
+		viewerSpec(ActionPanPageDown, "pan_page_down", categoryPan, "Pan down full canvas"),
+		viewerSpec(ActionPanPageLeft, "pan_page_left", categoryPan, "Pan left full canvas"),
+		viewerSpec(ActionPanPageRight, "pan_page_right", categoryPan, "Pan right full canvas"),
+		viewerSpec(ActionPanEdgeLeft, "pan_edge_left", categoryPan, "Pan to left edge"),
+		viewerSpec(ActionPanEdgeRight, "pan_edge_right", categoryPan, "Pan to right edge"),
+		viewerSpec(ActionPanEdgeTop, "pan_edge_top", categoryPan, "Pan to top edge"),
+		viewerSpec(ActionPanEdgeBottom, "pan_edge_bottom", categoryPan, "Pan to bottom edge"),
+		viewerSpec(ActionPanCenter, "pan_center", categoryPan, "Center pan without changing zoom"),
 	}
 }
 
@@ -319,64 +360,129 @@ func gallerySpecs() []ActionSpec {
 
 	return []ActionSpec{
 		multi(
-			ActionNextImage, "next_image", catGallery, "Next image", viewerAndInfo,
+			ActionNextImage, "next_image", categoryGallery, "Next image", viewerAndInfo,
 			map[Scope][]string{ScopeViewer: {"]", "n", "pgdown"}},
 		),
 		multi(
-			ActionPrevImage, "prev_image", catGallery, "Previous image", viewerAndInfo,
+			ActionPrevImage, "prev_image", categoryGallery, "Previous image", viewerAndInfo,
 			map[Scope][]string{ScopeViewer: {"[", "p", "pgup"}},
 		),
-		vw(ActionFirstImage, "first_image", catGallery, "First image", "g", "home"),
-		vw(ActionLastImage, "last_image", catGallery, "Last image", "G", "end"),
-		vw(ActionNextImageClamp, "next_image_clamp", catGallery, "Next image without wrapping"),
-		vw(ActionPrevImageClamp, "prev_image_clamp", catGallery, "Previous image without wrapping"),
-		vw(ActionNextMarked, "next_marked", catGallery, "Jump to next marked image"),
-		vw(ActionPrevMarked, "prev_marked", catGallery, "Jump to previous marked image"),
-		vw(ActionJumpBack, "jump_back", catGallery, "Jump to previously viewed image"),
-		vw(ActionSetAnchor, "set_anchor", catCompare, "Set compare anchor", "m"),
-		vw(ActionCompare, "compare", catCompare, "Toggle compare, keeping view", "space", "b"),
-		vw(ActionClearAnchor, "clear_anchor", catCompare, "Clear compare anchor"),
+		viewerSpec(ActionFirstImage, "first_image", categoryGallery, "First image", "g", "home"),
+		viewerSpec(ActionLastImage, "last_image", categoryGallery, "Last image", "G", "end"),
+		viewerSpec(
+			ActionNextImageClamp,
+			"next_image_clamp",
+			categoryGallery,
+			"Next image without wrapping",
+		),
+		viewerSpec(
+			ActionPrevImageClamp,
+			"prev_image_clamp",
+			categoryGallery,
+			"Previous image without wrapping",
+		),
+		viewerSpec(ActionNextMarked, "next_marked", categoryGallery, "Jump to next marked image"),
+		viewerSpec(
+			ActionPrevMarked,
+			"prev_marked",
+			categoryGallery,
+			"Jump to previous marked image",
+		),
+		viewerSpec(ActionJumpBack, "jump_back", categoryGallery, "Jump to previously viewed image"),
+		viewerSpec(ActionSetAnchor, "set_anchor", categoryCompare, "Set compare anchor", "m"),
+		viewerSpec(
+			ActionCompare,
+			"compare",
+			categoryCompare,
+			"Toggle compare, keeping view",
+			"space",
+			"b",
+		),
+		viewerSpec(ActionClearAnchor, "clear_anchor", categoryCompare, "Clear compare anchor"),
 	}
 }
 
 func transformSpecs() []ActionSpec {
 	return []ActionSpec{
-		vw(ActionRotateCW, "rotate_cw", catTransform, "Rotate 90° clockwise", "r"),
-		vw(ActionRotateCCW, "rotate_ccw", catTransform, "Rotate 90° counter-clockwise", "R"),
-		vw(ActionFlipH, "flip_h", catTransform, "Flip horizontally", "x"),
-		vw(ActionFlipV, "flip_v", catTransform, "Flip vertically", "X"),
-		vw(ActionRotate180, "rotate_180", catTransform, "Rotate 180°"),
-		vw(ActionResetTransform, "reset_transform", catTransform, "Reset rotation and flips"),
-		vw(ActionCycleBG, "cycle_bg", catAppearance, "Cycle background", "t"),
-		vw(
+		viewerSpec(ActionRotateCW, "rotate_cw", categoryTransform, "Rotate 90° clockwise", "r"),
+		viewerSpec(
+			ActionRotateCCW,
+			"rotate_ccw",
+			categoryTransform,
+			"Rotate 90° counter-clockwise",
+			"R",
+		),
+		viewerSpec(ActionFlipH, "flip_h", categoryTransform, "Flip horizontally", "x"),
+		viewerSpec(ActionFlipV, "flip_v", categoryTransform, "Flip vertically", "X"),
+		viewerSpec(ActionRotate180, "rotate_180", categoryTransform, "Rotate 180°"),
+		viewerSpec(
+			ActionResetTransform,
+			"reset_transform",
+			categoryTransform,
+			"Reset rotation and flips",
+		),
+		viewerSpec(ActionCycleBG, "cycle_bg", categoryAppearance, "Cycle background", "t"),
+		viewerSpec(
 			ActionToggleBorderless,
 			"toggle_borderless",
-			catAppearance,
+			categoryAppearance,
 			"Toggle borderless mode",
 			"tab",
 		),
-		vw(ActionCycleBGPrev, "cycle_bg_prev", catAppearance, "Cycle background backward"),
-		vw(ActionSetBGDark, "set_bg_dark", catAppearance, "Set dark background"),
-		vw(ActionSetBGLight, "set_bg_light", catAppearance, "Set light background"),
-		vw(ActionSetBGChecker, "set_bg_checker", catAppearance, "Set checker background"),
-		vw(ActionBorderlessOn, "borderless_on", catAppearance, "Enable borderless mode"),
-		vw(ActionBorderlessOff, "borderless_off", catAppearance, "Disable borderless mode"),
+		viewerSpec(
+			ActionCycleBGPrev,
+			"cycle_bg_prev",
+			categoryAppearance,
+			"Cycle background backward",
+		),
+		viewerSpec(ActionSetBGDark, "set_bg_dark", categoryAppearance, "Set dark background"),
+		viewerSpec(ActionSetBGLight, "set_bg_light", categoryAppearance, "Set light background"),
+		viewerSpec(
+			ActionSetBGChecker,
+			"set_bg_checker",
+			categoryAppearance,
+			"Set checker background",
+		),
+		viewerSpec(
+			ActionBorderlessOn,
+			"borderless_on",
+			categoryAppearance,
+			"Enable borderless mode",
+		),
+		viewerSpec(
+			ActionBorderlessOff,
+			"borderless_off",
+			categoryAppearance,
+			"Disable borderless mode",
+		),
 	}
 }
 
 func animationSpecs() []ActionSpec {
 	return []ActionSpec{
-		vw(ActionTogglePlay, "toggle_play", catAnimation, "Play or pause animation", "a"),
-		vw(ActionPrevFrame, "prev_frame", catAnimation, "Previous animation frame", ","),
-		vw(ActionNextFrame, "next_frame", catAnimation, "Next animation frame", "."),
-		vw(ActionPlay, "play", catAnimation, "Play animation"),
-		vw(ActionPause, "pause", catAnimation, "Pause animation"),
-		vw(ActionFirstFrame, "first_frame", catAnimation, "First animation frame"),
-		vw(ActionLastFrame, "last_frame", catAnimation, "Last animation frame"),
-		vw(
+		viewerSpec(
+			ActionTogglePlay,
+			"toggle_play",
+			categoryAnimation,
+			"Play or pause animation",
+			"a",
+		),
+		viewerSpec(
+			ActionPrevFrame,
+			"prev_frame",
+			categoryAnimation,
+			"Previous animation frame",
+			",",
+		),
+		viewerSpec(ActionNextFrame, "next_frame", categoryAnimation, "Next animation frame", "."),
+		viewerSpec(ActionPlay, "play", categoryAnimation, "Play animation"),
+		viewerSpec(ActionPause, "pause", categoryAnimation, "Pause animation"),
+		viewerSpec(ActionFirstFrame, "first_frame", categoryAnimation, "First animation frame"),
+		viewerSpec(ActionLastFrame, "last_frame", categoryAnimation, "Last animation frame"),
+		viewerSpec(
 			ActionRestartAnimation,
 			"restart_animation",
-			catAnimation,
+			categoryAnimation,
 			"Restart animation from frame 1",
 		),
 	}
@@ -384,38 +490,62 @@ func animationSpecs() []ActionSpec {
 
 func markingSpecs() []ActionSpec {
 	return []ActionSpec{
-		vw(ActionToggleMark, "toggle_mark", catMarking, "Mark or unmark image", "s", "*"),
-		vw(ActionMark, "mark", catMarking, "Mark image"),
-		vw(ActionUnmark, "unmark", catMarking, "Unmark image"),
-		vw(ActionMarkAndNext, "mark_and_next", catMarking, "Mark image and advance"),
-		vw(ActionUnmarkAndNext, "unmark_and_next", catMarking, "Unmark image and advance"),
-		vw(ActionMarkAll, "mark_all", catMarking, "Mark all images in gallery"),
-		vw(ActionUnmarkAll, "unmark_all", catMarking, "Clear all marks"),
-		vw(ActionInvertMarks, "invert_marks", catMarking, "Invert all marks"),
+		viewerSpec(
+			ActionToggleMark,
+			"toggle_mark",
+			categoryMarking,
+			"Mark or unmark image",
+			"s",
+			"*",
+		),
+		viewerSpec(ActionMark, "mark", categoryMarking, "Mark image"),
+		viewerSpec(ActionUnmark, "unmark", categoryMarking, "Unmark image"),
+		viewerSpec(ActionMarkAndNext, "mark_and_next", categoryMarking, "Mark image and advance"),
+		viewerSpec(
+			ActionUnmarkAndNext,
+			"unmark_and_next",
+			categoryMarking,
+			"Unmark image and advance",
+		),
+		viewerSpec(ActionMarkAll, "mark_all", categoryMarking, "Mark all images in gallery"),
+		viewerSpec(ActionUnmarkAll, "unmark_all", categoryMarking, "Clear all marks"),
+		viewerSpec(ActionInvertMarks, "invert_marks", categoryMarking, "Invert all marks"),
 	}
 }
 
 func fileSpecs() []ActionSpec {
 	return []ActionSpec{
-		vw(ActionReload, "reload", catFiles, "Reload image from disk", "ctrl+r"),
-		vw(ActionToggleWatch, "toggle_watch", catFiles, "Toggle live file watch", "W"),
-		vw(ActionWatchOn, "watch_on", catFiles, "Enable live file watch"),
-		vw(ActionWatchOff, "watch_off", catFiles, "Disable live file watch"),
-		vw(ActionTrash, "trash", catFiles, "Move image to trash", "d", "delete"),
-		vw(ActionTrashNow, "trash_now", catFiles, "Trash image without confirming"),
+		viewerSpec(ActionReload, "reload", categoryFiles, "Reload image from disk", "ctrl+r"),
+		viewerSpec(ActionToggleWatch, "toggle_watch", categoryFiles, "Toggle live file watch", "W"),
+		viewerSpec(ActionWatchOn, "watch_on", categoryFiles, "Enable live file watch"),
+		viewerSpec(ActionWatchOff, "watch_off", categoryFiles, "Disable live file watch"),
+		viewerSpec(ActionTrash, "trash", categoryFiles, "Move image to trash", "d", "delete"),
+		viewerSpec(ActionTrashNow, "trash_now", categoryFiles, "Trash image without confirming"),
 		multi(
-			ActionCopyPath, "copy_path", catFiles, "Copy image path",
+			ActionCopyPath, "copy_path", categoryFiles, "Copy image path",
 			[]Scope{ScopeViewer, ScopeInfo},
 			map[Scope][]string{ScopeViewer: {"y"}},
 		),
-		vw(ActionCopyImage, "copy_image", catFiles, "Copy rendered image to clipboard", "Y"),
-		vw(ActionCopyFilename, "copy_filename", catFiles, "Copy file name"),
-		vw(ActionCopyDir, "copy_dir", catFiles, "Copy parent directory path"),
-		vw(ActionOpenExternal, "open_external", catFiles, "Open in external viewer", "o"),
-		vw(
+		viewerSpec(
+			ActionCopyImage,
+			"copy_image",
+			categoryFiles,
+			"Copy rendered image to clipboard",
+			"Y",
+		),
+		viewerSpec(ActionCopyFilename, "copy_filename", categoryFiles, "Copy file name"),
+		viewerSpec(ActionCopyDir, "copy_dir", categoryFiles, "Copy parent directory path"),
+		viewerSpec(
+			ActionOpenExternal,
+			"open_external",
+			categoryFiles,
+			"Open in external viewer",
+			"o",
+		),
+		viewerSpec(
 			ActionOpenExternalQuit,
 			"open_external_quit",
-			catFiles,
+			categoryFiles,
 			"Open in external viewer and quit",
 			"O",
 		),
@@ -425,43 +555,81 @@ func fileSpecs() []ActionSpec {
 func overlaySpecs() []ActionSpec {
 	return []ActionSpec{
 		multi(
-			ActionOpenHelp, "open_help", catOverlays, "Open help overlay",
+			ActionOpenHelp, "open_help", categoryOverlays, "Open help overlay",
 			[]Scope{ScopeViewer, ScopePicker},
 			map[Scope][]string{ScopeViewer: {"?"}},
 		),
-		vw(ActionOpenInfo, "open_info", catOverlays, "Open image info & EXIF", "i"),
+		viewerSpec(ActionOpenInfo, "open_info", categoryOverlays, "Open image info & EXIF", "i"),
 		multi(
-			ActionOpenPicker, "open_picker", catOverlays, "Open fuzzy jump picker",
+			ActionOpenPicker, "open_picker", categoryOverlays, "Open fuzzy jump picker",
 			[]Scope{ScopeViewer, ScopeOverlay},
 			map[Scope][]string{ScopeViewer: {"/"}, ScopeOverlay: {"/"}},
 		),
-		ov(ActionCloseOverlay, "close_overlay", catOverlays, "Close active overlay", "esc"),
-		ov(ActionToggleHelp, "toggle_help", catOverlays, "Toggle help overlay", "?"),
-		ov(ActionToggleInfo, "toggle_info", catOverlays, "Toggle info overlay", "i"),
-		ov(ActionScrollDown, "scroll_down", catScrolling, "Scroll down one line", "down", "j"),
-		ov(ActionScrollUp, "scroll_up", catScrolling, "Scroll up one line", "up", "k"),
-		ov(ActionPageDown, "page_down", catScrolling, "Scroll down one page", "pgdown"),
-		ov(ActionPageUp, "page_up", catScrolling, "Scroll up one page", "pgup"),
-		ov(ActionScrollTop, "scroll_top", catScrolling, "Scroll to top", "g", "home"),
-		ov(ActionScrollBottom, "scroll_bottom", catScrolling, "Scroll to bottom", "G", "end"),
-		ov(ActionHalfPageDown, "half_page_down", catScrolling, "Scroll down half page"),
-		ov(ActionHalfPageUp, "half_page_up", catScrolling, "Scroll up half page"),
+		overlaySpec(
+			ActionCloseOverlay,
+			"close_overlay",
+			categoryOverlays,
+			"Close active overlay",
+			"esc",
+		),
+		overlaySpec(ActionToggleHelp, "toggle_help", categoryOverlays, "Toggle help overlay", "?"),
+		overlaySpec(ActionToggleInfo, "toggle_info", categoryOverlays, "Toggle info overlay", "i"),
+		overlaySpec(
+			ActionScrollDown,
+			"scroll_down",
+			categoryScrolling,
+			"Scroll down one line",
+			"down",
+			"j",
+		),
+		overlaySpec(
+			ActionScrollUp,
+			"scroll_up",
+			categoryScrolling,
+			"Scroll up one line",
+			"up",
+			"k",
+		),
+		overlaySpec(
+			ActionPageDown,
+			"page_down",
+			categoryScrolling,
+			"Scroll down one page",
+			"pgdown",
+		),
+		overlaySpec(ActionPageUp, "page_up", categoryScrolling, "Scroll up one page", "pgup"),
+		overlaySpec(ActionScrollTop, "scroll_top", categoryScrolling, "Scroll to top", "g", "home"),
+		overlaySpec(
+			ActionScrollBottom,
+			"scroll_bottom",
+			categoryScrolling,
+			"Scroll to bottom",
+			"G",
+			"end",
+		),
+		overlaySpec(
+			ActionHalfPageDown,
+			"half_page_down",
+			categoryScrolling,
+			"Scroll down half page",
+		),
+		overlaySpec(ActionHalfPageUp, "half_page_up", categoryScrolling, "Scroll up half page"),
 	}
 }
 
 func helpSpecs() []ActionSpec {
 	return []ActionSpec{
-		hp(ActionHelpToggleUnbound, "toggle_unbound", "Show or hide unbound actions", "u"),
-		hp(
+		helpSpec(ActionHelpToggleUnbound, "toggle_unbound", "Show or hide unbound actions", "u"),
+		helpSpec(
 			ActionHelpToggleActionNames,
 			"toggle_action_names",
 			"Show or hide config action names",
 			"a",
 		),
-		hp(ActionHelpShowUnbound, "show_unbound", "Show unbound actions"),
-		hp(ActionHelpHideUnbound, "hide_unbound", "Hide unbound actions"),
-		hp(ActionHelpNextScope, "next_scope", "Jump to next scope section"),
-		hp(ActionHelpPrevScope, "prev_scope", "Jump to previous scope section"),
+		helpSpec(ActionHelpShowUnbound, "show_unbound", "Show unbound actions"),
+		helpSpec(ActionHelpHideUnbound, "hide_unbound", "Hide unbound actions"),
+		helpSpec(ActionHelpNextScope, "next_scope", "Jump to next scope section"),
+		helpSpec(ActionHelpPrevScope, "prev_scope", "Jump to previous scope section"),
 	}
 }
 
@@ -471,7 +639,7 @@ func infoSpecs() []ActionSpec {
 			ScopeInfo,
 			ActionCopyInfo,
 			"copy_info",
-			catInfo,
+			categoryInfo,
 			"Copy image info & EXIF summary",
 			nil,
 		),
@@ -480,39 +648,95 @@ func infoSpecs() []ActionSpec {
 
 func pickerSpecs() []ActionSpec {
 	return []ActionSpec{
-		pk(ActionPickerAccept, "accept", catPicker, "Jump to selected match", "enter"),
-		pk(ActionPickerCancel, "cancel", catPicker, "Close picker", "esc"),
-		pk(ActionPickerMoveUp, "move_up", catPicker, "Move selection up", "up", "ctrl+p"),
-		pk(ActionPickerMoveDown, "move_down", catPicker, "Move selection down", "down", "ctrl+n"),
-		pk(
+		pickerSpec(ActionPickerAccept, "accept", categoryPicker, "Jump to selected match", "enter"),
+		pickerSpec(ActionPickerCancel, "cancel", categoryPicker, "Close picker", "esc"),
+		pickerSpec(
+			ActionPickerMoveUp,
+			"move_up",
+			categoryPicker,
+			"Move selection up",
+			"up",
+			"ctrl+p",
+		),
+		pickerSpec(
+			ActionPickerMoveDown,
+			"move_down",
+			categoryPicker,
+			"Move selection down",
+			"down",
+			"ctrl+n",
+		),
+		pickerSpec(
 			ActionPickerEraseChar,
 			"erase_char",
-			catEditing,
+			categoryEditing,
 			"Delete character before cursor",
 			"backspace",
 		),
-		pk(ActionPickerEraseWord, "erase_word", catEditing, "Delete word before cursor", "ctrl+w"),
-		pk(ActionPickerClearQuery, "clear_query", catEditing, "Clear filter query", "ctrl+u"),
-		pk(
+		pickerSpec(
+			ActionPickerEraseWord,
+			"erase_word",
+			categoryEditing,
+			"Delete word before cursor",
+			"ctrl+w",
+		),
+		pickerSpec(
+			ActionPickerClearQuery,
+			"clear_query",
+			categoryEditing,
+			"Clear filter query",
+			"ctrl+u",
+		),
+		pickerSpec(
 			ActionPickerCancelIfEmpty,
 			"cancel_if_empty",
-			catPicker,
+			categoryPicker,
 			"Close picker if query is empty",
 			"ctrl+d",
 		),
-		pk(ActionPickerPageUp, "page_up", catPicker, "Move selection up one page"),
-		pk(ActionPickerPageDown, "page_down", catPicker, "Move selection down one page"),
-		pk(ActionPickerHalfPageUp, "half_page_up", catPicker, "Move selection up half page"),
-		pk(ActionPickerHalfPageDown, "half_page_down", catPicker, "Move selection down half page"),
-		pk(ActionPickerMoveTop, "move_top", catPicker, "Jump to first match"),
-		pk(ActionPickerMoveBottom, "move_bottom", catPicker, "Jump to last match"),
-		pk(ActionPickerMoveUpWrap, "move_up_wrap", catPicker, "Move selection up, wrapping"),
-		pk(ActionPickerMoveDownWrap, "move_down_wrap", catPicker, "Move selection down, wrapping"),
-		pk(ActionPickerToggleMark, "toggle_mark", catPicker, "Mark or unmark highlighted match"),
-		pk(
+		pickerSpec(ActionPickerPageUp, "page_up", categoryPicker, "Move selection up one page"),
+		pickerSpec(
+			ActionPickerPageDown,
+			"page_down",
+			categoryPicker,
+			"Move selection down one page",
+		),
+		pickerSpec(
+			ActionPickerHalfPageUp,
+			"half_page_up",
+			categoryPicker,
+			"Move selection up half page",
+		),
+		pickerSpec(
+			ActionPickerHalfPageDown,
+			"half_page_down",
+			categoryPicker,
+			"Move selection down half page",
+		),
+		pickerSpec(ActionPickerMoveTop, "move_top", categoryPicker, "Jump to first match"),
+		pickerSpec(ActionPickerMoveBottom, "move_bottom", categoryPicker, "Jump to last match"),
+		pickerSpec(
+			ActionPickerMoveUpWrap,
+			"move_up_wrap",
+			categoryPicker,
+			"Move selection up, wrapping",
+		),
+		pickerSpec(
+			ActionPickerMoveDownWrap,
+			"move_down_wrap",
+			categoryPicker,
+			"Move selection down, wrapping",
+		),
+		pickerSpec(
+			ActionPickerToggleMark,
+			"toggle_mark",
+			categoryPicker,
+			"Mark or unmark highlighted match",
+		),
+		pickerSpec(
 			ActionPickerAcceptKeepOpen,
 			"accept_keep_open",
-			catPicker,
+			categoryPicker,
 			"Jump to match, keeping picker open",
 		),
 	}
@@ -520,7 +744,22 @@ func pickerSpecs() []ActionSpec {
 
 func confirmSpecs() []ActionSpec {
 	return []ActionSpec{
-		cf(ActionConfirmAccept, "confirm", catConfirm, "Confirm pending action", "y", "Y"),
-		cf(ActionConfirmCancel, "cancel", catConfirm, "Cancel pending action", "n", "N", "esc"),
+		confirmSpec(
+			ActionConfirmAccept,
+			"confirm",
+			categoryConfirm,
+			"Confirm pending action",
+			"y",
+			"Y",
+		),
+		confirmSpec(
+			ActionConfirmCancel,
+			"cancel",
+			categoryConfirm,
+			"Cancel pending action",
+			"n",
+			"N",
+			"esc",
+		),
 	}
 }

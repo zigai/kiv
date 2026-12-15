@@ -43,7 +43,7 @@ type siblingsLoadedMsg struct{ paths []string }
 // showCurrent switches the canvas to the image at the current index, loading it
 // in the background when it is not decoded yet. A non-nil sync viewport carries
 // its zoom and pan over to the image.
-func (v *viewer) showCurrent(sync *viewport.State) tea.Cmd {
+func (v *viewer) showCurrent(syncVP *viewport.State) tea.Cmd {
 	path := v.currentPath()
 	if path == "" {
 		return nil
@@ -52,7 +52,7 @@ func (v *viewer) showCurrent(sync *viewport.State) tea.Cmd {
 	v.dragging = false
 	v.loadErr = ""
 	v.reloading = false
-	v.pendingSync = sync
+	v.pendingSync = syncVP
 	watch := v.retargetWatcher()
 
 	if entry, ok := v.decoded[path]; ok {
@@ -66,7 +66,7 @@ func (v *viewer) showCurrent(sync *viewport.State) tea.Cmd {
 }
 
 func (v *viewer) delayLoadingText() tea.Cmd {
-	if v.showLoading {
+	if v.loadingVisible {
 		return nil
 	}
 
@@ -80,8 +80,8 @@ func (v *viewer) delayLoadingText() tea.Cmd {
 
 func (v *viewer) handleShowLoading(msg showLoadingMsg) tea.Cmd {
 	if msg.seq == v.loadingSeq && v.loading {
-		v.showLoading = true
-		v.canvasText = true
+		v.loadingVisible = true
+		v.hasCanvasText = true
 	}
 
 	return nil
@@ -112,7 +112,7 @@ func (v *viewer) startLoad(path string, prefetch bool) tea.Cmd {
 
 		switch {
 		case initial != nil:
-			img, err = awaitLoad(ctx, initial)
+			img, err = waitForLoad(ctx, initial)
 		case !isPreloaded:
 			img, err = loader(ctx, path)
 		}
@@ -156,7 +156,7 @@ func (v *viewer) adoptFinishedLoad() {
 	}
 }
 
-func awaitLoad(ctx context.Context, load <-chan LoadResult) (*media.Image, error) {
+func waitForLoad(ctx context.Context, load <-chan LoadResult) (*media.Image, error) {
 	select {
 	case result := <-load:
 		return result.Image, result.Err
@@ -201,11 +201,11 @@ func (v *viewer) handleLoaded(msg imageLoadedMsg) tea.Cmd {
 func (v *viewer) display(img *media.Image) tea.Cmd {
 	path := v.currentPath()
 	reloaded := v.reloading
-	replacesText := v.canvasText
+	replacesText := v.hasCanvasText
 
 	v.loading = false
-	v.showLoading = false
-	v.canvasText = false
+	v.loadingVisible = false
+	v.hasCanvasText = false
 	v.reloading = false
 	v.active = img
 	v.vpPath = path
@@ -240,14 +240,14 @@ func (v *viewer) display(img *media.Image) tea.Cmd {
 		cmds = append(cmds, v.setStatus("reloaded"))
 	}
 
-	return tea.Batch(append(cmds, v.restartAnimation(v.autoplay), v.prefetchAdjacent())...)
+	return tea.Batch(append(cmds, v.resetAnimation(v.autoplay), v.prefetchAdjacent())...)
 }
 
 func (v *viewer) failDisplay(err error) tea.Cmd {
 	v.active = nil
 	v.loading = false
-	v.showLoading = false
-	v.canvasText = true
+	v.loadingVisible = false
+	v.hasCanvasText = true
 	v.reloading = false
 	v.pendingSync = nil
 	v.loadErr = err.Error()
@@ -265,17 +265,17 @@ func (v *viewer) reload() tea.Cmd {
 		return v.setStatus("cannot reload stdin")
 	}
 
-	sync := v.pendingSync
-	if sync == nil && v.vpPath == path {
+	syncVP := v.pendingSync
+	if syncVP == nil && v.vpPath == path {
 		current := v.vp
-		sync = &current
+		syncVP = &current
 	}
 
 	delete(v.decoded, path)
 	delete(v.inFlight, path)
 
 	remove := v.deleteUploads(path)
-	show := v.showCurrent(sync)
+	show := v.showCurrent(syncVP)
 	v.reloading = true
 
 	return tea.Batch(remove, show)
@@ -312,8 +312,8 @@ func (v *viewer) handleSiblingsLoaded(msg siblingsLoadedMsg) tea.Cmd {
 	v.paths = msg.paths
 	v.index = index
 	v.prevIndex = -1
-	v.compareIndex = defaultCompareIndex(index, len(v.paths))
-	v.compareSet = v.startCompare
+	v.anchorIndex = defaultAnchorIndex(index, len(v.paths))
+	v.anchorSet = v.startCompare
 
 	if v.overlay == overlayPicker {
 		v.picker.refresh(v.paths)

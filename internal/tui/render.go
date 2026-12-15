@@ -49,12 +49,12 @@ type halfblockCache struct {
 // cardRow holds the placement, card box, and styles shared by every row of a
 // placeholder canvas that shows a card on top.
 type cardRow struct {
-	cols     int
-	id       uint32
-	cardRect image.Rectangle
-	place    viewport.Placement
-	bg       color.RGBA
-	fill     lipgloss.Style
+	cols        int
+	id          uint32
+	cardRect    image.Rectangle
+	place       viewport.Placement
+	canvasColor color.RGBA
+	fill        lipgloss.Style
 }
 
 func (v *viewer) render() string {
@@ -115,7 +115,7 @@ func (v *viewer) renderCanvas() []string {
 
 func (v *viewer) renderImageLines(cols int, rows int, fill lipgloss.Style) []string {
 	switch {
-	case v.loading && v.showLoading && rows > 0:
+	case v.loading && v.loadingVisible && rows > 0:
 		text := fill.Foreground(lipgloss.Color(v.theme.Dim)).Render("loading…")
 		indent := centerOffset(cols, lipgloss.Width(text))
 		lines := make([]string, rows)
@@ -183,12 +183,12 @@ func (v *viewer) renderPlaceholdersWithCard(
 	rect image.Rectangle,
 ) []string {
 	cr := cardRow{
-		cols:     cols,
-		id:       v.activeID,
-		cardRect: rect,
-		place:    v.vp.Placement(),
-		bg:       v.canvasColor(),
-		fill:     fill,
+		cols:        cols,
+		id:          v.activeID,
+		cardRect:    rect,
+		place:       v.vp.Placement(),
+		canvasColor: v.canvasColor(),
+		fill:        fill,
 	}
 	lines := v.renderPlaceholders(cols, rows, fill)
 
@@ -252,7 +252,7 @@ func (c cardRow) writeSpaces(b *strings.Builder, count int) {
 }
 
 func (c cardRow) span(row int, fromCol int, toCol int) string {
-	return kitty.PlaceholderSpan(c.id, c.place, row, fromCol, toCol, c.bg)
+	return kitty.PlaceholderSpan(c.id, c.place, row, fromCol, toCol, c.canvasColor)
 }
 
 func (v *viewer) renderPlaceholders(cols int, rows int, fill lipgloss.Style) []string {
@@ -341,11 +341,11 @@ func (v *viewer) renderFooter(width int) string {
 
 func (v *viewer) footerTextReserve(width int) int {
 	if v.statusText != "" {
-		return min(lipgloss.Width(printable(v.statusText)), width/footerTextShare)
+		return min(lipgloss.Width(sanitizeControl(v.statusText)), width/footerTextShare)
 	}
 
 	return min(
-		lipgloss.Width(printable(filepath.Base(v.currentPath()))),
+		lipgloss.Width(sanitizeControl(filepath.Base(v.currentPath()))),
 		width/footerPathShare,
 	)
 }
@@ -473,7 +473,7 @@ func (v *viewer) imageParts() []string {
 	}
 
 	zoomStyle := v.styles.bright
-	if v.vp.IsFitted() {
+	if v.vp.IsFitContain() {
 		zoomStyle = v.styles.dim
 	}
 

@@ -41,7 +41,7 @@ type boxScaler struct {
 	sum     func(pix []uint8) colorSums
 }
 
-func downscaleThumbnail(src image.Image, opaqueSrc bool, dstW int, dstH int) image.Image {
+func downscale(src image.Image, opaqueSrc bool, dstW int, dstH int) image.Image {
 	bounds := src.Bounds()
 	rect := image.Rect(0, 0, dstW, dstH)
 
@@ -138,7 +138,7 @@ func (s *boxScaler) scaleRows(out *image.NRGBA, from int, to int) {
 	strip := make([]uint8, s.columns[len(s.columns)-1].end*rgbaPixelSize)
 	line := make([]colorSums, len(s.columns))
 	totals := make([]colorSums, len(s.columns))
-	loaded := -1
+	loadedRow := -1
 
 	for y := from; y < to; y++ {
 		clear(totals)
@@ -146,9 +146,9 @@ func (s *boxScaler) scaleRows(out *image.NRGBA, from int, to int) {
 		rows := &s.rows[y]
 		for srcY := rows.start; srcY < rows.end; srcY++ {
 			// Neighboring boxes can share a source row.
-			if srcY != loaded {
+			if srcY != loadedRow {
 				s.sumColumns(s.readRow(srcY, strip), line)
-				loaded = srcY
+				loadedRow = srcY
 			}
 
 			addWeighted(totals, line, rows.weight(srcY))
@@ -219,7 +219,7 @@ func addWeighted(totals []colorSums, line []colorSums, weight int64) {
 
 func divideChannel(sum int64, weight int64) uint8 {
 	// Damaged files can hold premultiplied colors brighter than their alpha.
-	return uint8(min((sum+weight/2)/weight, opaque)) //nolint:gosec // capped at 255
+	return uint8(min((sum+weight/2)/weight, opaqueAlpha)) //nolint:gosec // capped at 255
 }
 
 func sumPremultiplied(pix []uint8) colorSums {
@@ -232,7 +232,7 @@ func sumPremultiplied(pix []uint8) colorSums {
 		a += int64(pix[3])
 	}
 
-	return colorSums{r * opaque, g * opaque, b * opaque, a}
+	return colorSums{r * opaqueAlpha, g * opaqueAlpha, b * opaqueAlpha, a}
 }
 
 func sumStraight(pix []uint8) colorSums {
@@ -299,7 +299,7 @@ func convertYCbCrRow(dst []uint8, luma []uint8, cb []uint8, cr []uint8, runEnds 
 			px[0] = fixedToChannel(level + addRed)
 			px[1] = fixedToChannel(level + addGreen)
 			px[2] = fixedToChannel(level + addBlue)
-			px[3] = opaque
+			px[3] = opaqueAlpha
 		}
 	}
 }

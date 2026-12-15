@@ -177,7 +177,7 @@ func TestTrashXDGFailedMoveKeepsSourceAndRemovesInfo(t *testing.T) {
 	source := filepath.Join(dir, "image.png")
 	writeFile(t, source, "image")
 
-	err := trashXDGWith(source, root, func(string, string) error { return syscall.EACCES })
+	err := trashXDGWithRename(source, root, func(string, string) error { return syscall.EACCES })
 	if !errors.Is(err, syscall.EACCES) {
 		t.Errorf("error = %v, want EACCES", err)
 	}
@@ -205,7 +205,7 @@ func TestTrashXDGCopiesAcrossDevices(t *testing.T) {
 			t.Fatalf("set metadata: %v", err)
 		}
 
-		if err := trashXDGWith(source, root, crossDevice); err != nil {
+		if err := trashXDGWithRename(source, root, crossDevice); err != nil {
 			t.Fatalf("trash: %v", err)
 		}
 
@@ -236,7 +236,7 @@ func TestTrashXDGCopiesAcrossDevices(t *testing.T) {
 			t.Fatalf("symlink: %v", err)
 		}
 
-		if err := trashXDGWith(source, root, crossDevice); err != nil {
+		if err := trashXDGWithRename(source, root, crossDevice); err != nil {
 			t.Fatalf("trash: %v", err)
 		}
 
@@ -255,7 +255,14 @@ func TestTrashXDGCopiesAcrossDevices(t *testing.T) {
 		source := filepath.Join(dir, "album")
 		writeFile(t, filepath.Join(source, "image.png"), "image")
 
-		if err := trashXDGWith(source, root, crossDevice); !errors.Is(err, errUnsupportedFileType) {
+		if err := trashXDGWithRename(
+			source,
+			root,
+			crossDevice,
+		); !errors.Is(
+			err,
+			errUnsupportedFileType,
+		) {
 			t.Errorf("error = %v, want errUnsupportedFileType", err)
 		}
 

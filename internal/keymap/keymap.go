@@ -43,9 +43,9 @@ func (e ValidationError) Unwrap() error {
 	return e.Err
 }
 
-// FlipConflict swaps [ValidationError.Action] and [ValidationError.ConflictWith]
+// FlippedConflict swaps [ValidationError.Action] and [ValidationError.ConflictWith]
 // so callers with provenance can attribute a conflict to the overriding action.
-func (e ValidationError) FlipConflict() ValidationError {
+func (e ValidationError) FlippedConflict() ValidationError {
 	if e.ConflictWith == "" || e.ConflictWith == e.Action || e.conflictBase == nil {
 		return e
 	}
@@ -54,7 +54,7 @@ func (e ValidationError) FlipConflict() ValidationError {
 		Scope:        e.Scope,
 		Action:       e.ConflictWith,
 		ConflictWith: e.Action,
-		Err:          formatConflict(e.conflictBase, e.conflictKey, e.key, e.Action, e.Action),
+		Err:          conflictError(e.conflictBase, e.conflictKey, e.key, e.Action, e.Action),
 		key:          e.conflictKey,
 		conflictKey:  e.key,
 		conflictBase: e.conflictBase,
@@ -210,7 +210,7 @@ func compileScope(
 				continue
 			}
 
-			if conflict, ok := checkConflict(claims, scope, seq.String(), spec.Name); ok {
+			if conflict, ok := findConflict(claims, scope, seq.String(), spec.Name); ok {
 				errs = append(errs, conflict)
 
 				continue
@@ -247,7 +247,7 @@ func unknownActionErrors(scope Scope, raw map[string][]string) []ValidationError
 	sort.Strings(names)
 
 	for _, name := range names {
-		if _, ok := LookupAction(scope, name); ok {
+		if _, ok := LookupSpecByName(scope, name); ok {
 			continue
 		}
 
@@ -276,7 +276,7 @@ func suggestAction(scope Scope, name string) string {
 	return best
 }
 
-func checkConflict(
+func findConflict(
 	claims []claim,
 	scope Scope,
 	key string,
@@ -298,7 +298,7 @@ func checkConflict(
 			Scope:        scope,
 			Action:       action,
 			ConflictWith: existing.action,
-			Err:          formatConflict(sentinel, key, existing.key, existing.action, action),
+			Err:          conflictError(sentinel, key, existing.key, existing.action, action),
 			key:          key,
 			conflictKey:  existing.key,
 			conflictBase: sentinel,
@@ -308,7 +308,7 @@ func checkConflict(
 	return ValidationError{}, false
 }
 
-func formatConflict(
+func conflictError(
 	sentinel error,
 	key string,
 	otherKey string,

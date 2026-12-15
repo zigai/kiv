@@ -48,17 +48,17 @@ func TestZoomByPinsCursorPixel(t *testing.T) {
 
 	canvasPxW := float64(vp.CanvasCols * vp.CellW)
 	canvasPxH := float64(vp.CanvasRows * vp.CellH)
-	dxDisp := (float64(cursorCol)+0.5)*float64(vp.CellW) - canvasPxW/2.0
-	dyDisp := (float64(cursorRow)+0.5)*float64(vp.CellH) - canvasPxH/2.0
+	dxDisplay := (float64(cursorCol)+0.5)*float64(vp.CellW) - canvasPxW/2.0
+	dyDisplay := (float64(cursorRow)+0.5)*float64(vp.CellH) - canvasPxH/2.0
 
 	// First zoom into the center so panning is active and unconstrained by edges.
 	vp.ZoomCenter(3.0)
-	beforeX := vp.CenterX + dxDisp/vp.Scale
-	beforeY := vp.CenterY + dyDisp/vp.Scale
+	beforeX := vp.CenterX + dxDisplay/vp.Scale
+	beforeY := vp.CenterY + dyDisplay/vp.Scale
 
 	vp.ZoomBy(1.5, cursorCol, cursorRow)
-	afterX := vp.CenterX + dxDisp/vp.Scale
-	afterY := vp.CenterY + dyDisp/vp.Scale
+	afterX := vp.CenterX + dxDisplay/vp.Scale
+	afterY := vp.CenterY + dyDisplay/vp.Scale
 
 	if math.Abs(afterX-beforeX) > 1.0 || math.Abs(afterY-beforeY) > 1.0 {
 		t.Fatalf(
@@ -112,16 +112,16 @@ func TestZoomOutBelowFitSnapsToFit(t *testing.T) {
 	vp := viewport.New(1600, 900, 80, 30, 10, 20)
 	vp.ZoomCenter(2.0)
 
-	if vp.IsFitted() {
-		t.Fatal("expected IsFitted()=false after zooming in")
+	if vp.IsFitContain() {
+		t.Fatal("expected IsFitContain()=false after zooming in")
 	}
 
 	for range 10 {
 		vp.ZoomCenter(0.5)
 	}
 
-	if !vp.IsFitted() {
-		t.Fatal("expected IsFitted()=true after zooming back out to fit")
+	if !vp.IsFitContain() {
+		t.Fatal("expected IsFitContain()=true after zooming back out to fit")
 	}
 
 	if math.Abs(vp.Scale-vp.FitScale()) > 1e-6 {
@@ -136,11 +136,11 @@ func TestSmallImageNativeZoomOutDoesNotSnapUpToFit(t *testing.T) {
 	vp.SetNative()
 	vp.ZoomCenter(0.5)
 
-	if vp.IsFitted() || vp.Scale >= 1.0 {
+	if vp.IsFitContain() || vp.Scale >= 1.0 {
 		t.Fatalf(
 			"expected small image zoom-out below native to stay < 1.0, got scale=%f fitted=%v",
 			vp.Scale,
-			vp.IsFitted(),
+			vp.IsFitContain(),
 		)
 	}
 }
@@ -153,7 +153,7 @@ func TestSyncFromPreservesRelativeZoomAndCenter(t *testing.T) {
 	after := viewport.New(2000, 1000, 80, 30, 10, 20)
 	after.SyncFrom(before)
 
-	if after.IsFitted() {
+	if after.IsFitContain() {
 		t.Fatal("expected synced viewport to stay zoomed")
 	}
 

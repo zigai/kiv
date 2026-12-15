@@ -227,7 +227,10 @@ func describePNG(cfg image.Config, colorType byte, depth byte, transparency []by
 	switch {
 	case colorType == pngPaletted:
 		info.colorModel = colorModelName((*image.Paletted)(nil))
-		info.hasAlpha = slices.ContainsFunc(transparency, func(a byte) bool { return a != opaque })
+		info.hasAlpha = slices.ContainsFunc(
+			transparency,
+			func(a byte) bool { return a != opaqueAlpha },
+		)
 	case colorType == pngGray && transparency == nil:
 		info.colorModel = pickColorModel(deep, (*image.Gray)(nil), (*image.Gray16)(nil))
 	case colorType == pngRGB && transparency == nil:

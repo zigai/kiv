@@ -472,7 +472,7 @@ func (v *viewer) movePicker(action keymap.Action) {
 }
 
 func toggleFitNative(vp *viewport.State) {
-	if vp.IsFitted() {
+	if vp.IsFitContain() {
 		vp.SetNative()
 
 		return

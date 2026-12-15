@@ -12,7 +12,7 @@ import (
 )
 
 const (
-	maxConcurrentRenders   = 3
+	maxConcurrentEncodes   = 3
 	minPassthroughKittyID  = 16
 	maxPassthroughKittyID  = 255
 	passthroughKittyIDSpan = maxPassthroughKittyID - minPassthroughKittyID + 1
@@ -29,13 +29,13 @@ type frameUpload struct {
 	height  int
 }
 
-type renderTarget struct {
+type encodeTarget struct {
 	img *media.Image // a reload produces a new image for the same key
 	key uploadKey
 }
 
-type frameUploadedMsg struct {
-	target renderTarget
+type frameEncodedMsg struct {
+	target encodeTarget
 	id     uint32
 	upload frameUpload
 	err    error
@@ -43,18 +43,18 @@ type frameUploadedMsg struct {
 
 // frameEncoder prepares uploads away from the UI goroutine.
 type frameEncoder struct {
-	framing        kitty.Framing
-	localTransport bool
-	maxUploadDim   int
-	maxUploadBytes int64
-	shared         *sharedPixels
+	framing            kitty.Framing
+	localTransport     bool
+	maxUploadDimension int
+	maxUploadBytes     int64
+	shared             *sharedPixels
 }
 
-func (e frameEncoder) encode(target renderTarget, id uint32) (frameUpload, error) {
+func (e frameEncoder) encode(target encodeTarget, id uint32) (frameUpload, error) {
 	img, key := target.img, target.key
 	w, h := key.transform.Dimensions(img.Width, img.Height)
-	limits := media.RenderLimits{MaxDim: e.maxUploadDim, MaxBytes: e.maxUploadBytes}
-	fitsDirect := (limits.MaxDim <= 0 || max(w, h) <= limits.MaxDim) &&
+	limits := media.RenderLimits{MaxDimension: e.maxUploadDimension, MaxBytes: e.maxUploadBytes}
+	fitsDirect := (limits.MaxDimension <= 0 || max(w, h) <= limits.MaxDimension) &&
 		(limits.MaxBytes <= 0 || int64(w)*int64(h) <= limits.MaxBytes/4)
 
 	if e.localTransport {
@@ -124,23 +124,23 @@ func unchangedFile(img *media.Image, path string) (string, bool) {
 	return resolved, unchanged
 }
 
-func (v *viewer) startFrameUpload(key uploadKey) tea.Cmd {
-	target := renderTarget{img: v.active, key: key}
+func (v *viewer) startFrameEncode(key uploadKey) tea.Cmd {
+	target := encodeTarget{img: v.active, key: key}
 
 	// Renders cannot be canceled, so holding a key must not start one for every
-	// view passed. handleFrameUploaded retries when a slot frees up.
-	if _, busy := v.renders[target]; busy || len(v.renders) >= maxConcurrentRenders {
+	// view passed. handleFrameEncoded retries when a slot frees up.
+	if _, busy := v.encodes[target]; busy || len(v.encodes) >= maxConcurrentEncodes {
 		return nil
 	}
 
 	id := v.allocateKittyID()
-	v.renders[target] = struct{}{}
+	v.encodes[target] = struct{}{}
 	encoder := v.encoder
 
 	return func() tea.Msg {
 		upload, err := encoder.encode(target, id)
 
-		return frameUploadedMsg{target: target, id: id, upload: upload, err: err}
+		return frameEncodedMsg{target: target, id: id, upload: upload, err: err}
 	}
 }
 
@@ -184,8 +184,8 @@ func (v *viewer) kittyIDInUse(id uint32) bool {
 	return false
 }
 
-func (v *viewer) handleFrameUploaded(msg frameUploadedMsg) tea.Cmd {
-	delete(v.renders, msg.target)
+func (v *viewer) handleFrameEncoded(msg frameEncodedMsg) tea.Cmd {
+	delete(v.encodes, msg.target)
 
 	active := msg.target.img == v.active
 	current := active && msg.target.key == v.currentUploadKey()
@@ -214,7 +214,7 @@ func (v *viewer) handleFrameUploaded(msg frameUploadedMsg) tea.Cmd {
 	}
 }
 
-func (v *viewer) storeUpload(msg frameUploadedMsg) *gpuUpload {
+func (v *viewer) storeUpload(msg frameEncodedMsg) *gpuUpload {
 	v.useClock++
 	upload := &gpuUpload{
 		id:       msg.id,

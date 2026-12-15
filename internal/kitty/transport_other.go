@@ -4,18 +4,18 @@ package kitty
 
 import "os"
 
-func writeUnnamedShm([]byte) (*os.File, error) {
-	return nil, ErrShmUnsupported
+func createUnnamedSHM([]byte) (*os.File, error) {
+	return nil, ErrSHMUnsupported
 }
 
-func createUnnamedShm(int, func(dst []byte)) (*os.File, error) {
-	return nil, ErrShmUnsupported
+func createUnnamedSHMFunc(int, func(dst []byte)) (*os.File, error) {
+	return nil, ErrSHMUnsupported
 }
 
-func createShmProbe() (string, error) {
-	return "", ErrShmUnsupported
+func createSHMProbe() (string, error) {
+	return "", ErrSHMUnsupported
 }
 
-func linkShm(*os.File, string) (string, error) {
-	return "", ErrShmUnsupported
+func linkSHM(*os.File, string) (string, error) {
+	return "", ErrSHMUnsupported
 }

@@ -230,8 +230,8 @@ func TestRenderDegenerateInputs(t *testing.T) {
 
 var cellToken = regexp.MustCompile("\x1b\\[([34])8;2;(\\d+);(\\d+);(\\d+)m|▀")
 
-// decodeSubpixels returns the two subpixel rows of an encoded line.
-func decodeSubpixels(t *testing.T, line string) [2][][3]float64 {
+// parseSubpixels returns the two subpixel rows of an encoded line.
+func parseSubpixels(t *testing.T, line string) [2][][3]float64 {
 	t.Helper()
 
 	var (
@@ -460,7 +460,7 @@ func TestRenderMatchesReferenceResampling(t *testing.T) {
 				wantCols := min(p.DstCols, canvasCols-p.DstCol) - firstCol
 
 				for row := max(-p.DstRow, 0); row < min(p.DstRows, canvasRows-p.DstRow); row++ {
-					for half, cells := range decodeSubpixels(t, lines[p.DstRow+row]) {
+					for half, cells := range parseSubpixels(t, lines[p.DstRow+row]) {
 						if len(cells) != wantCols {
 							t.Fatalf("row %d has %d cells, want %d", row, len(cells), wantCols)
 						}

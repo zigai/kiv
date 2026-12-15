@@ -43,36 +43,36 @@ const (
 //
 //exhaustruct:optional
 type Options struct {
-	Paths            []string
-	InitialIndex     int
-	Preloaded        map[string]*media.Image // images that are never loaded from disk
-	StartNative      bool
-	StartCompare     bool
-	StartBorderless  bool
-	StartWatch       bool
-	StartBackground  media.Background
-	Keys             *config.KeysConfig
-	Theme            *config.ThemeConfig
-	ZoomStep         float64
-	PanStep          float64
-	FinePanStep      float64
-	NoAutoplay       bool
-	NoConfirmTrash   bool
-	Protocol         kitty.Protocol // ProtocolAuto selects ProtocolKitty
-	ProtocolFallback bool           // detection found no Kitty graphics support
-	Framing          kitty.Framing
-	LocalTransport   bool  // the terminal can read this machine's files and shared memory
-	MaxUploadDim     int   // cap uploaded width and height in pixels; 0 uses kitty.MaxImageDimension
-	MaxUploadBytes   int64 // cap uploaded image pixel/PNG budget when > 0 (e.g. tmux image-size-limit)
-	CellW            int
-	CellH            int
-	CellDetector     func() (int, int)
-	Loader           func(context.Context, string) (*media.Image, error)
-	Opener           func(context.Context, string) error
-	ClipboardCopy    func(context.Context, []byte) error
-	Trasher          func(context.Context, string) error
-	ResizePopup      func(ctx context.Context, imgW int, imgH int, borderless bool)
-	Watcher          *sys.Watcher // created on demand when nil; a given watcher is not closed
+	Paths              []string
+	InitialIndex       int
+	Preloaded          map[string]*media.Image // images that are never loaded from disk
+	StartNative        bool
+	StartCompare       bool
+	StartBorderless    bool
+	StartWatch         bool
+	StartBackground    media.Background
+	Keys               *config.KeysConfig
+	Theme              *config.ThemeConfig
+	ZoomStep           float64
+	PanStep            float64
+	FinePanStep        float64
+	NoAutoplay         bool
+	NoConfirmTrash     bool
+	Protocol           kitty.Protocol // ProtocolAuto selects ProtocolKitty
+	ProtocolFallback   bool           // detection found no Kitty graphics support
+	Framing            kitty.Framing
+	LocalTransport     bool  // the terminal can read this machine's files and shared memory
+	MaxUploadDimension int   // cap uploaded width and height in pixels; 0 uses kitty.MaxImageDimension
+	MaxUploadBytes     int64 // cap uploaded image pixel/PNG budget when > 0 (e.g. tmux image-size-limit)
+	CellW              int
+	CellH              int
+	CellDetector       func() (int, int)
+	Loader             func(context.Context, string) (*media.Image, error)
+	Opener             func(context.Context, string) error
+	ClipboardCopy      func(context.Context, []byte) error
+	Trasher            func(context.Context, string) error
+	ResizePopup        func(ctx context.Context, imgW int, imgH int, borderless bool)
+	Watcher            *sys.Watcher // created on demand when nil; a given watcher is not closed
 
 	// Width and Height are the terminal size in cells. When both are set, the
 	// session starts without waiting for the first tea.WindowSizeMsg.
@@ -141,13 +141,13 @@ type viewer struct {
 	ctx    context.Context
 	cancel context.CancelFunc
 
-	paths        []string
-	index        int
-	compareIndex int
-	compareSet   bool
-	marked       map[string]bool
-	transforms   map[string]media.Transform
-	bg           media.Background
+	paths       []string
+	index       int
+	anchorIndex int
+	anchorSet   bool
+	marked      map[string]bool
+	transforms  map[string]media.Transform
+	bg          media.Background
 
 	startNative      bool
 	startWatch       bool
@@ -195,7 +195,7 @@ type viewer struct {
 	useClock    uint64
 
 	encoder      frameEncoder
-	renders      map[renderTarget]struct{} // frames being prepared for upload
+	encodes      map[encodeTarget]struct{} // frames being prepared for upload
 	uploads      map[uploadKey]*gpuUpload
 	nextKittyID  uint32
 	activeID     uint32
@@ -209,16 +209,16 @@ type viewer struct {
 	altReported  bool // painted waits for AltScreenEnteredMsg instead of a paint
 	halfblock    halfblockCache
 
-	active      *media.Image // displayed image; nil while loading or after an error
-	loading     bool
-	showLoading bool // the load took long enough to show that it is running
-	loadingSeq  int
-	canvasText  bool // the canvas showed text that an image must not be placed over
-	reloading   bool
-	loadErr     string
-	vp          viewport.State
-	vpPath      string // image that vp describes
-	pendingSync *viewport.State
+	active         *media.Image // displayed image; nil while loading or after an error
+	loading        bool
+	loadingVisible bool // the load took long enough to show that it is running
+	loadingSeq     int
+	hasCanvasText  bool // the canvas showed text that an image must not be placed over
+	reloading      bool
+	loadErr        string
+	vp             viewport.State
+	vpPath         string // image that vp describes
+	pendingSync    *viewport.State
 
 	animPlaying bool
 	animFrame   int
@@ -260,7 +260,7 @@ func NewModel(ctx context.Context, opts Options) Model {
 		index = 0
 	}
 
-	compareIndex := defaultCompareIndex(index, len(opts.Paths))
+	anchorIndex := defaultAnchorIndex(index, len(opts.Paths))
 
 	// Without a home directory, paths are shown in full instead of starting with ~.
 	home, _ := os.UserHomeDir()
@@ -279,9 +279,9 @@ func NewModel(ctx context.Context, opts Options) Model {
 		zoomStep = defaultZoomStep
 	}
 
-	maxUploadDim := opts.MaxUploadDim
-	if maxUploadDim <= 0 {
-		maxUploadDim = kitty.MaxImageDimension
+	maxUploadDimension := opts.MaxUploadDimension
+	if maxUploadDimension <= 0 {
+		maxUploadDimension = kitty.MaxImageDimension
 	}
 
 	v := &viewer{
@@ -289,8 +289,8 @@ func NewModel(ctx context.Context, opts Options) Model {
 		cancel:           cancel,
 		paths:            slices.Clone(opts.Paths),
 		index:            index,
-		compareIndex:     compareIndex,
-		compareSet:       opts.StartCompare && compareIndex >= 0,
+		anchorIndex:      anchorIndex,
+		anchorSet:        opts.StartCompare && anchorIndex >= 0,
 		marked:           make(map[string]bool),
 		transforms:       make(map[string]media.Transform),
 		bg:               opts.StartBackground,
@@ -325,13 +325,13 @@ func NewModel(ctx context.Context, opts Options) Model {
 		decoded:          make(map[string]*decodedEntry),
 		inFlight:         make(map[string]uint64),
 		encoder: frameEncoder{
-			framing:        opts.Framing,
-			localTransport: opts.LocalTransport,
-			maxUploadDim:   maxUploadDim,
-			maxUploadBytes: opts.MaxUploadBytes,
-			shared:         &sharedPixels{paths: make(map[string]struct{})},
+			framing:            opts.Framing,
+			localTransport:     opts.LocalTransport,
+			maxUploadDimension: maxUploadDimension,
+			maxUploadBytes:     opts.MaxUploadBytes,
+			shared:             &sharedPixels{paths: make(map[string]struct{})},
 		},
-		renders:   make(map[renderTarget]struct{}),
+		encodes:   make(map[encodeTarget]struct{}),
 		uploads:   make(map[uploadKey]*gpuUpload),
 		watcher:   opts.Watcher,
 		keys:      keys,
@@ -502,8 +502,8 @@ func (v *viewer) handleAsync(msg tea.Msg) tea.Cmd {
 		return v.handleShowLoading(msg)
 	case siblingsLoadedMsg:
 		return v.handleSiblingsLoaded(msg)
-	case frameUploadedMsg:
-		return v.handleFrameUploaded(msg)
+	case frameEncodedMsg:
+		return v.handleFrameEncoded(msg)
 	case animTickMsg:
 		return v.handleAnimTick(msg)
 	case fileChangedMsg:
@@ -626,11 +626,11 @@ func (v *viewer) currentPath() string {
 }
 
 func (v *viewer) anchorPath() string {
-	if !v.compareSet || v.compareIndex < 0 || v.compareIndex >= len(v.paths) {
+	if !v.anchorSet || v.anchorIndex < 0 || v.anchorIndex >= len(v.paths) {
 		return ""
 	}
 
-	return v.paths[v.compareIndex]
+	return v.paths[v.anchorIndex]
 }
 
 func (v *viewer) requestPopupResize(imgW int, imgH int) tea.Cmd {
@@ -695,7 +695,7 @@ func (v *viewer) canvasRows() int {
 	return v.height
 }
 
-func defaultCompareIndex(index int, count int) int {
+func defaultAnchorIndex(index int, count int) int {
 	switch {
 	case count < minCompareImages:
 		return -1

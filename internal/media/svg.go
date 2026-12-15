@@ -72,9 +72,9 @@ func rasterizeSVG(ctx context.Context, s source) ([]byte, error) {
 
 	w, h, sized := svgRasterSize(s.data)
 
-	keepAspect := "!"
+	resizeSuffix := "!"
 	if !sized {
-		w, h, keepAspect = svgMinRasterSize, svgMinRasterSize, ""
+		w, h, resizeSuffix = svgMinRasterSize, svgMinRasterSize, ""
 	}
 
 	width, height := strconv.Itoa(w), strconv.Itoa(h)
@@ -96,7 +96,7 @@ func rasterizeSVG(ctx context.Context, s source) ([]byte, error) {
 		converter{name: "rsvg-convert", args: append(rsvgArgs, input)},
 		converter{name: "magick", args: []string{
 			"-background", "none", "-size", size, magickInput(s.format, ""),
-			"-resize", size + keepAspect, "png:-",
+			"-resize", size + resizeSuffix, "png:-",
 		}},
 	)
 	if err != nil {

@@ -22,22 +22,29 @@ const (
 )
 
 var (
-	ErrShmUnsupported = errors.New("shared memory uploads are not supported")
+	ErrSHMUnsupported = errors.New("shared memory uploads are not supported")
 	ErrInvalidUpload  = errors.New("invalid image upload")
 )
 
-// PreparedShm holds the pixels of an image in an unnamed shared memory object
-// that nothing outside this process can see until [PreparedShm.Publish] names
+// PreparedSHM holds the pixels of an image in an unnamed shared memory object
+// that nothing outside this process can see until [PreparedSHM.Publish] names
 // it. Close it when it is not published.
-type PreparedShm struct {
+type PreparedSHM struct {
 	file          *os.File
 	width, height int
+}
+
+// PublishedSHM holds the Kitty upload escape sequence and backing `/dev/shm`
+// path produced by [PreparedSHM.Publish].
+type PublishedSHM struct {
+	Sequence string
+	Path     string
 }
 
 // SupportsLocalTransport reports whether the environment allows the terminal to
 // share files and memory with this process. It does not query the terminal; use
 // [ProbeTerminal] to confirm before relying on [UploadFile] or
-// [PrepareShmRGBA].
+// [PrepareSHMRGBA].
 func SupportsLocalTransport(framing Framing) bool {
 	if framing == FramingTmuxPassthrough {
 		return false
@@ -65,9 +72,9 @@ func UploadFile(id uint32, absPath string) string {
 	)
 }
 
-// PrepareShmRGBA copies the pixels of img into a new unnamed shared memory
-// object. It returns [ErrShmUnsupported] on systems other than Linux.
-func PrepareShmRGBA(img image.Image) (*PreparedShm, error) {
+// PrepareSHMRGBA copies the pixels of img into a new unnamed shared memory
+// object. It returns [ErrSHMUnsupported] on systems other than Linux.
+func PrepareSHMRGBA(img image.Image) (*PreparedSHM, error) {
 	if img == nil {
 		return nil, fmt.Errorf("%w: no image", ErrInvalidUpload)
 	}
@@ -83,9 +90,9 @@ func PrepareShmRGBA(img image.Image) (*PreparedShm, error) {
 	)
 
 	if pix := contiguousStraightRGBA(img); pix != nil {
-		file, err = writeUnnamedShm(pix)
+		file, err = createUnnamedSHM(pix)
 	} else {
-		file, err = createUnnamedShm(size.X*size.Y*rgbaBytes, func(dst []byte) {
+		file, err = createUnnamedSHMFunc(size.X*size.Y*rgbaBytes, func(dst []byte) {
 			writeStraightRGBA(dst, img)
 		})
 	}
@@ -94,26 +101,26 @@ func PrepareShmRGBA(img image.Image) (*PreparedShm, error) {
 		return nil, err
 	}
 
-	return &PreparedShm{file: file, width: size.X, height: size.Y}, nil
+	return &PreparedSHM{file: file, width: size.X, height: size.Y}, nil
 }
 
 // Publish names the object in /dev/shm and returns a sequence that makes the
 // terminal load it as image id (a=t, t=s) without displaying it yet, along with
 // the object's path. The terminal unlinks the object after reading it, so the
-// sequence must be written to the terminal exactly once. A PreparedShm can be
+// sequence must be written to the terminal exactly once. A PreparedSHM can be
 // published only once.
-func (p *PreparedShm) Publish(id uint32) (string, string, error) {
+func (p *PreparedSHM) Publish(id uint32) (PublishedSHM, error) {
 	if p == nil || p.file == nil {
-		return "", "", fmt.Errorf("%w: shared memory is closed", ErrInvalidUpload)
+		return PublishedSHM{}, fmt.Errorf("%w: shared memory is closed", ErrInvalidUpload)
 	}
 
 	if id == 0 {
-		return "", "", fmt.Errorf("%w: id %d", ErrInvalidUpload, id)
+		return PublishedSHM{}, fmt.Errorf("%w: id %d", ErrInvalidUpload, id)
 	}
 
-	name, err := linkShm(p.file, shmImagePrefix)
+	name, err := linkSHM(p.file, shmImagePrefix)
 	if err != nil {
-		return "", "", err
+		return PublishedSHM{}, err
 	}
 
 	// The pixels were written through a mapping that is already gone, so a
@@ -125,12 +132,12 @@ func (p *PreparedShm) Publish(id uint32) (string, string, error) {
 		p.width, p.height, id, base64.StdEncoding.EncodeToString([]byte(name)),
 	)
 
-	return seq, shmPath(name), nil
+	return PublishedSHM{Sequence: seq, Path: shmPath(name)}, nil
 }
 
 // Close releases an unpublished object. It is safe to call more than once and
-// after [PreparedShm.Publish].
-func (p *PreparedShm) Close() error {
+// after [PreparedSHM.Publish].
+func (p *PreparedSHM) Close() error {
 	if p == nil || p.file == nil {
 		return nil
 	}
@@ -146,7 +153,7 @@ func (p *PreparedShm) Close() error {
 }
 
 func probeLocalTransport(fd int) bool {
-	name, err := createShmProbe()
+	name, err := createSHMProbe()
 	if err != nil {
 		return false
 	}

@@ -189,7 +189,7 @@ func compactPath(path string, home string) string {
 }
 
 func truncateLeft(text string, maxWidth int) string {
-	runes := []rune(printable(text))
+	runes := []rune(sanitizeControl(text))
 
 	if lipgloss.Width(string(runes)) <= maxWidth {
 		return string(runes)
@@ -207,7 +207,7 @@ func truncateLeft(text string, maxWidth int) string {
 }
 
 func truncateRight(text string, maxWidth int) string {
-	runes := []rune(printable(text))
+	runes := []rune(sanitizeControl(text))
 
 	if lipgloss.Width(string(runes)) <= maxWidth {
 		return string(runes)
@@ -224,9 +224,9 @@ func truncateRight(text string, maxWidth int) string {
 	return string(runes) + "…"
 }
 
-// printable keeps control characters in file names and metadata from reaching
+// sanitizeControl keeps control characters in file names and metadata from reaching
 // the terminal as escape sequences or line breaks.
-func printable(text string) string {
+func sanitizeControl(text string) string {
 	return strings.Map(func(r rune) rune {
 		if unicode.IsControl(r) {
 			return unicode.ReplacementChar

@@ -35,15 +35,15 @@ const (
 )
 
 var (
-	errInvalidColor = errors.New("invalid color: want #RGB, #RRGGBB, or 0-255")
-	errTerminalOnly = errors.New(`"terminal" is only allowed for theme.bg`)
-	errNotFinite    = errors.New("must be a finite number")
-	errZoomStep     = errors.New("must be greater than 1")
-	errNotPositive  = errors.New("must be greater than 0")
-	errBlankOpener  = errors.New("opener command must not be empty")
+	errInvalidColor     = errors.New("invalid color: want #RGB, #RRGGBB, or 0-255")
+	errTerminalOnly     = errors.New(`"terminal" is only allowed for theme.bg`)
+	errNotFinite        = errors.New("must be a finite number")
+	errZoomStepTooSmall = errors.New("must be greater than 1")
+	errNotPositive      = errors.New("must be greater than 0")
+	errBlankOpener      = errors.New("opener command must not be empty")
 )
 
-type LoadOptions struct {
+type Options struct {
 	Path     string
 	NoConfig bool
 }
@@ -172,7 +172,7 @@ func (k *KeysConfig) SetDefaults() {
 	k.Confirm = defaults[keymap.ScopeConfirm]
 }
 
-func (k KeysConfig) ToMap() map[keymap.Scope]map[string][]string {
+func (k KeysConfig) Bindings() map[keymap.Scope]map[string][]string {
 	return map[keymap.Scope]map[string][]string{
 		keymap.ScopeGlobal:  k.Global,
 		keymap.ScopeViewer:  k.Viewer,
@@ -185,10 +185,10 @@ func (k KeysConfig) ToMap() map[keymap.Scope]map[string][]string {
 }
 
 func (k KeysConfig) Compile() (*keymap.Keymap, error) {
-	km, verrs := keymap.Compile(k.ToMap())
-	if len(verrs) > 0 {
-		errs := make([]error, len(verrs))
-		for i, e := range verrs {
+	km, validationErrs := keymap.Compile(k.Bindings())
+	if len(validationErrs) > 0 {
+		errs := make([]error, len(validationErrs))
+		for i, e := range validationErrs {
 			errs[i] = e
 		}
 
@@ -240,7 +240,7 @@ func (c *Config) ValidateWith(meta *strata.Metadata) error {
 	return errors.Join(errs...)
 }
 
-func Load(opts LoadOptions) (Config, error) {
+func Load(opts Options) (Config, error) {
 	cfg, err := strata.Load[Config](strataOptions(opts)...)
 	if err != nil {
 		return Config{}, fmt.Errorf("load config: %w", err)
@@ -249,7 +249,7 @@ func Load(opts LoadOptions) (Config, error) {
 	return cfg, nil
 }
 
-func Init(opts LoadOptions) (string, error) {
+func Init(opts Options) (string, error) {
 	path, err := strata.EditPath(strataOptions(opts)...)
 	if err != nil {
 		return "", fmt.Errorf("resolve config path: %w", err)
@@ -272,7 +272,7 @@ func validateZoomStep(v float64) error {
 	}
 
 	if v <= 1 {
-		return errZoomStep
+		return errZoomStepTooSmall
 	}
 
 	return nil
@@ -345,11 +345,11 @@ func isDigits(s string) bool {
 }
 
 func validateKeys(keys KeysConfig, meta *strata.Metadata) []error {
-	_, verrs := keymap.Compile(keys.ToMap())
+	_, validationErrs := keymap.Compile(keys.Bindings())
 
-	errs := make([]error, 0, len(verrs))
+	errs := make([]error, 0, len(validationErrs))
 
-	for _, e := range verrs {
+	for _, e := range validationErrs {
 		e = attributeConflict(e, meta)
 
 		configKey := strataKey("keys", string(e.Scope))
@@ -375,7 +375,7 @@ func attributeConflict(e keymap.ValidationError, meta *strata.Metadata) keymap.V
 	otherFromLayer := otherOK && otherOrigin.Source != strata.SourceDefault
 
 	if actionIsDefault && otherFromLayer {
-		return e.FlipConflict()
+		return e.FlippedConflict()
 	}
 
 	return e
@@ -402,7 +402,7 @@ func wrapMetaError(meta *strata.Metadata, key string, err error) error {
 	return meta.NewConfigError(key, err) //nolint:wrapcheck // pass-through diagnostic
 }
 
-func strataOptions(opts LoadOptions) []strata.Option {
+func strataOptions(opts Options) []strata.Option {
 	strataOpts := []strata.Option{
 		strata.WithAppName(AppName),
 		strata.WithFormats("toml"),

@@ -11,24 +11,24 @@ import (
 )
 
 const (
-	upperHalf      = "▀"
-	reset          = "\x1b[0m"
-	foreground     = "\x1b[38;2;"
-	background     = "\x1b[48;2;"
-	decimal        = 10
-	subRows        = 2
-	channels       = 4
-	alphaChannel   = 3
-	cachedRows     = 2
-	edgeSamples    = 2
-	maxChannel     = 255
-	pixelCenter    = 0.5
-	bytesPerCell   = 41
-	widen8To16     = 0x101
-	narrowShift    = 8
-	invalidRowSlot = -1
-	chromaPair     = 2
-	chromaQuad     = 4
+	upperHalf    = "▀"
+	reset        = "\x1b[0m"
+	foreground   = "\x1b[38;2;"
+	background   = "\x1b[48;2;"
+	decimal      = 10
+	subRows      = 2
+	channels     = 4
+	alphaChannel = 3
+	cachedRows   = 2
+	edgeSamples  = 2
+	maxChannel   = 255
+	pixelCenter  = 0.5
+	bytesPerCell = 41
+	widen8To16   = 0x101
+	narrowShift  = 8
+	uncachedRow  = -1
+	chromaPair   = 2
+	chromaQuad   = 4
 )
 
 const (
@@ -134,7 +134,7 @@ func Render(
 		sub := (row - firstRow) * subRows
 		s.sample(&subpixels[sub], bgColor, top)
 		s.sample(&subpixels[sub+1], bgColor, bottom)
-		line = encodeRow(line[:0], indent, top, bottom)
+		line = appendRow(line[:0], indent, top, bottom)
 		lines[p.DstRow+row] = string(line)
 	}
 
@@ -248,7 +248,7 @@ func newSampler(img image.Image, crop image.Rectangle, columns []kernel) *sample
 
 	for i := range s.rows {
 		s.rows[i] = make([]pixel, len(columns))
-		s.rowSource[i] = invalidRowSlot
+		s.rowSource[i] = uncachedRow
 	}
 
 	return s
@@ -528,7 +528,7 @@ func toChannel(v float64) uint8 {
 	return uint8(min(max(math.Round(v), 0), maxChannel))
 }
 
-func encodeRow(line []byte, indent int, top []rgb, bottom []rgb) []byte {
+func appendRow(line []byte, indent int, top []rgb, bottom []rgb) []byte {
 	for range indent {
 		line = append(line, ' ')
 	}

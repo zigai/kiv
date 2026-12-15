@@ -28,7 +28,7 @@ func isolateXDG(t *testing.T) string {
 func TestLoadDefaultsWhenNoFilesExist(t *testing.T) {
 	isolateXDG(t)
 
-	cfg, err := config.Load(config.LoadOptions{})
+	cfg, err := config.Load(config.Options{})
 	if err != nil {
 		t.Fatalf("Load() error = %v", err)
 	}
@@ -100,7 +100,7 @@ func TestLoadDefaultsWhenNoFilesExist(t *testing.T) {
 func TestKeysConfigToMapToleratesNilScopes(t *testing.T) {
 	var keys config.KeysConfig
 
-	if got := keys.ToMap(); len(got) != len(keymap.AllScopes()) {
+	if got := keys.Bindings(); len(got) != len(keymap.AllScopes()) {
 		t.Fatalf("ToMap() has %d scopes, want %d", len(got), len(keymap.AllScopes()))
 	}
 
@@ -155,7 +155,7 @@ cancel = ["ctrl+c", "esc"]
 confirm = ["enter"]
 `)
 
-	cfg, err := config.Load(config.LoadOptions{})
+	cfg, err := config.Load(config.Options{})
 	if err != nil {
 		t.Fatalf("Load() error = %v", err)
 	}
@@ -234,7 +234,7 @@ func TestLoadEnvAndNoConfigAndExplicitPath(t *testing.T) {
 	overridePath := filepath.Join(t.TempDir(), "custom.toml")
 	writeConfig(t, overridePath, "[viewer]\nbg = \"checker\"\n")
 
-	cfg, err := config.Load(config.LoadOptions{Path: overridePath})
+	cfg, err := config.Load(config.Options{Path: overridePath})
 	if err != nil {
 		t.Fatalf("Load(Path) error = %v", err)
 	}
@@ -250,7 +250,7 @@ func TestLoadEnvAndNoConfigAndExplicitPath(t *testing.T) {
 	t.Setenv("KIV_VIEWER_BG", "dark")
 	t.Setenv("KIV_ACTIONS_CONFIRM_TRASH", "false")
 
-	cfg, err = config.Load(config.LoadOptions{NoConfig: true})
+	cfg, err = config.Load(config.Options{NoConfig: true})
 	if err != nil {
 		t.Fatalf("Load(NoConfig) error = %v", err)
 	}
@@ -267,7 +267,7 @@ func TestLoadEnvAndNoConfigAndExplicitPath(t *testing.T) {
 		t.Fatal("KIV_ACTIONS_CONFIRM_TRASH=false was not applied")
 	}
 
-	cfg, err = config.Load(config.LoadOptions{Path: overridePath, NoConfig: true})
+	cfg, err = config.Load(config.Options{Path: overridePath, NoConfig: true})
 	if err != nil {
 		t.Fatalf("Load(Path, NoConfig) error = %v", err)
 	}
@@ -281,14 +281,14 @@ func TestInit(t *testing.T) {
 	t.Run("creates loadable file at XDG path", func(t *testing.T) {
 		xdg := isolateXDG(t)
 
-		path, err := config.Init(config.LoadOptions{})
+		path, err := config.Init(config.Options{})
 		if err != nil {
 			t.Fatalf("Init() error = %v", err)
 		}
 
-		want := filepath.Join(xdg, "kiv", "config.toml")
-		if path != want {
-			t.Fatalf("Init() path = %q, want %q", path, want)
+		wantPath := filepath.Join(xdg, "kiv", "config.toml")
+		if path != wantPath {
+			t.Fatalf("Init() path = %q, want %q", path, wantPath)
 		}
 
 		data, err := os.ReadFile(path)
@@ -307,7 +307,7 @@ func TestInit(t *testing.T) {
 			}
 		}
 
-		cfg, err := config.Load(config.LoadOptions{})
+		cfg, err := config.Load(config.Options{})
 		if err != nil {
 			t.Fatalf("Load() of generated template error = %v", err)
 		}
@@ -316,10 +316,10 @@ func TestInit(t *testing.T) {
 			t.Fatalf("template lacks unbound actions:\n%s", data)
 		}
 
-		want2 := config.Default()
-		if cfg.Viewer != want2.Viewer || cfg.Gallery != want2.Gallery ||
-			cfg.Theme != want2.Theme || cfg.Actions.ConfirmTrash != want2.Actions.ConfirmTrash ||
-			len(cfg.Actions.Opener) != 0 || !reflect.DeepEqual(cfg.Keys, want2.Keys) {
+		wantCfg := config.Default()
+		if cfg.Viewer != wantCfg.Viewer || cfg.Gallery != wantCfg.Gallery ||
+			cfg.Theme != wantCfg.Theme || cfg.Actions.ConfirmTrash != wantCfg.Actions.ConfirmTrash ||
+			len(cfg.Actions.Opener) != 0 || !reflect.DeepEqual(cfg.Keys, wantCfg.Keys) {
 			t.Fatalf("generated template does not load back to defaults: %+v", cfg)
 		}
 	})
@@ -327,11 +327,11 @@ func TestInit(t *testing.T) {
 	t.Run("second init refuses to overwrite", func(t *testing.T) {
 		isolateXDG(t)
 
-		if _, err := config.Init(config.LoadOptions{}); err != nil {
+		if _, err := config.Init(config.Options{}); err != nil {
 			t.Fatalf("first Init() error = %v", err)
 		}
 
-		if _, err := config.Init(config.LoadOptions{}); !errors.Is(err, strata.ErrFileExists) {
+		if _, err := config.Init(config.Options{}); !errors.Is(err, strata.ErrFileExists) {
 			t.Fatalf("second Init() error = %v, want strata.ErrFileExists", err)
 		}
 	})
@@ -341,7 +341,7 @@ func TestInit(t *testing.T) {
 
 		target := filepath.Join(t.TempDir(), "nested", "kiv.toml")
 
-		path, err := config.Init(config.LoadOptions{Path: target})
+		path, err := config.Init(config.Options{Path: target})
 		if err != nil {
 			t.Fatalf("Init(Path) error = %v", err)
 		}
@@ -350,7 +350,7 @@ func TestInit(t *testing.T) {
 			t.Fatalf("Init(Path) path = %q, want %q", path, target)
 		}
 
-		if _, err := config.Load(config.LoadOptions{Path: target, NoConfig: true}); err != nil {
+		if _, err := config.Load(config.Options{Path: target, NoConfig: true}); err != nil {
 			t.Fatalf("Load() of generated file error = %v", err)
 		}
 	})
@@ -358,7 +358,7 @@ func TestInit(t *testing.T) {
 	t.Run("no config without path fails", func(t *testing.T) {
 		isolateXDG(t)
 
-		if _, err := config.Init(config.LoadOptions{NoConfig: true}); err == nil {
+		if _, err := config.Init(config.Options{NoConfig: true}); err == nil {
 			t.Fatal("Init(NoConfig) succeeded, want error")
 		}
 	})
@@ -524,7 +524,7 @@ func TestLoadRejectsInvalidConfigs(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "bad.toml")
 			writeConfig(t, path, tt.content)
 
-			_, err := config.Load(config.LoadOptions{Path: path, NoConfig: true})
+			_, err := config.Load(config.Options{Path: path, NoConfig: true})
 			if err == nil {
 				t.Fatalf("Load() succeeded, want error")
 			}
@@ -563,7 +563,7 @@ func TestLoadAcceptsValidThemeColors(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "ok.toml")
 			writeConfig(t, path, tt.content)
 
-			if _, err := config.Load(config.LoadOptions{Path: path, NoConfig: true}); err != nil {
+			if _, err := config.Load(config.Options{Path: path, NoConfig: true}); err != nil {
 				t.Fatalf("Load() error = %v", err)
 			}
 		})
@@ -589,7 +589,7 @@ func TestLoadAcceptsSameKeyInDifferentScopes(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "ok.toml")
 			writeConfig(t, path, tt.content)
 
-			if _, err := config.Load(config.LoadOptions{Path: path, NoConfig: true}); err != nil {
+			if _, err := config.Load(config.Options{Path: path, NoConfig: true}); err != nil {
 				t.Fatalf("Load() error = %v", err)
 			}
 		})
@@ -630,7 +630,7 @@ func TestLoadKeyErrorProvenance(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "bad.toml")
 			writeConfig(t, path, tt.content)
 
-			_, err := config.Load(config.LoadOptions{Path: path, NoConfig: true})
+			_, err := config.Load(config.Options{Path: path, NoConfig: true})
 			if err == nil {
 				t.Fatal("Load() succeeded, want error")
 			}
@@ -652,7 +652,7 @@ func TestLoadKeyErrorProvenance(t *testing.T) {
 func TestLoadRejectsMissingExplicitPath(t *testing.T) {
 	isolateXDG(t)
 
-	_, err := config.Load(config.LoadOptions{Path: filepath.Join(t.TempDir(), "nope.toml")})
+	_, err := config.Load(config.Options{Path: filepath.Join(t.TempDir(), "nope.toml")})
 	if err == nil {
 		t.Fatal("Load() succeeded for missing explicit path, want error")
 	}

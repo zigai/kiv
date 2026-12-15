@@ -16,12 +16,12 @@ const (
 type modifier uint8
 
 const (
-	modCtrl modifier = 1 << iota
-	modAlt
-	modShift
-	modMeta
-	modHyper
-	modSuper
+	modifierCtrl modifier = 1 << iota
+	modifierAlt
+	modifierShift
+	modifierMeta
+	modifierHyper
+	modifierSuper
 )
 
 type modifierName struct {
@@ -30,26 +30,26 @@ type modifierName struct {
 }
 
 var modifierOrder = []modifierName{
-	{mod: modCtrl, name: "ctrl"},
-	{mod: modAlt, name: "alt"},
-	{mod: modShift, name: "shift"},
-	{mod: modMeta, name: "meta"},
-	{mod: modHyper, name: "hyper"},
-	{mod: modSuper, name: "super"},
+	{mod: modifierCtrl, name: "ctrl"},
+	{mod: modifierAlt, name: "alt"},
+	{mod: modifierShift, name: "shift"},
+	{mod: modifierMeta, name: "meta"},
+	{mod: modifierHyper, name: "hyper"},
+	{mod: modifierSuper, name: "super"},
 }
 
 var modifierAliases = map[string]modifier{
-	"ctrl":    modCtrl,
-	"control": modCtrl,
-	"alt":     modAlt,
-	"opt":     modAlt,
-	"option":  modAlt,
-	"shift":   modShift,
-	"meta":    modMeta,
-	"hyper":   modHyper,
-	"super":   modSuper,
-	"cmd":     modSuper,
-	"win":     modSuper,
+	"ctrl":    modifierCtrl,
+	"control": modifierCtrl,
+	"alt":     modifierAlt,
+	"opt":     modifierAlt,
+	"option":  modifierAlt,
+	"shift":   modifierShift,
+	"meta":    modifierMeta,
+	"hyper":   modifierHyper,
+	"super":   modifierSuper,
+	"cmd":     modifierSuper,
+	"win":     modifierSuper,
 }
 
 var keyAliases = map[string]string{
@@ -133,7 +133,7 @@ func ParseKey(token string) (string, error) {
 	if utf8.RuneCountInString(base) == 1 {
 		r, _ := utf8.DecodeRuneInString(base)
 		if r == utf8.RuneError || !unicode.IsPrint(r) || unicode.IsSpace(r) {
-			return "", invalidKey(token, "unsupported character")
+			return "", invalidKeyError(token, "unsupported character")
 		}
 
 		return canonicalRune(mods, r), nil
@@ -141,7 +141,7 @@ func ParseKey(token string) (string, error) {
 
 	name := strings.ToLower(base)
 	if !isNamedKey(name) {
-		return "", invalidKey(token, "unknown key "+strconv.Quote(base))
+		return "", invalidKeyError(token, "unknown key "+strconv.Quote(base))
 	}
 
 	return modifierPrefix(mods) + name, nil
@@ -162,11 +162,11 @@ func splitModifiers(token string) (modifier, string, error) {
 
 		mod, ok := modifierAliases[strings.ToLower(name)]
 		if !ok {
-			return 0, "", invalidKey(token, "unknown modifier "+strconv.Quote(name))
+			return 0, "", invalidKeyError(token, "unknown modifier "+strconv.Quote(name))
 		}
 
 		if mods&mod != 0 {
-			return 0, "", invalidKey(token, "duplicate modifier "+strconv.Quote(name))
+			return 0, "", invalidKeyError(token, "duplicate modifier "+strconv.Quote(name))
 		}
 
 		mods |= mod
@@ -174,7 +174,7 @@ func splitModifiers(token string) (modifier, string, error) {
 	}
 
 	if rest == "" {
-		return 0, "", invalidKey(token, "missing key")
+		return 0, "", invalidKeyError(token, "missing key")
 	}
 
 	return mods, rest, nil
@@ -184,7 +184,7 @@ func canonicalRune(mods modifier, r rune) string {
 	switch {
 	case mods == 0:
 		return string(r)
-	case mods == modShift && unicode.IsLetter(r):
+	case mods == modifierShift && unicode.IsLetter(r):
 		return string(unicode.ToUpper(r))
 	default:
 		return modifierPrefix(mods) + string(unicode.ToLower(r))
@@ -222,6 +222,6 @@ func isNamedKey(name string) bool {
 	return n >= 1 && n <= maxFunctionKey && strconv.Itoa(n) == digits
 }
 
-func invalidKey(token string, reason string) error {
+func invalidKeyError(token string, reason string) error {
 	return fmt.Errorf("%w %q: %s", ErrInvalidKey, token, reason)
 }

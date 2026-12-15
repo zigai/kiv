@@ -28,8 +28,8 @@ func (v *viewer) jumpTo(index int) tea.Cmd {
 		return nil
 	}
 
-	if !v.compareSet {
-		v.compareIndex = v.index
+	if !v.anchorSet {
+		v.anchorIndex = v.index
 	}
 
 	v.prevIndex = v.index
@@ -56,8 +56,8 @@ func (v *viewer) setAnchor() tea.Cmd {
 		return nil
 	}
 
-	v.compareIndex = v.index
-	v.compareSet = true
+	v.anchorIndex = v.index
+	v.anchorSet = true
 
 	return v.setStatus("anchor: " + filepath.Base(v.currentPath()))
 }
@@ -67,31 +67,31 @@ func (v *viewer) toggleCompare() tea.Cmd {
 		return nil
 	}
 
-	target := v.compareIndex
+	target := v.anchorIndex
 	if target < 0 || target >= len(v.paths) || target == v.index {
 		target = (v.index + 1) % len(v.paths)
 	}
 
-	sync := v.pendingSync
-	if sync == nil && v.vpPath != "" {
+	syncVP := v.pendingSync
+	if syncVP == nil && v.vpPath != "" {
 		current := v.vp
-		sync = &current
+		syncVP = &current
 	}
 
-	v.compareIndex = v.index
-	v.compareSet = true
+	v.anchorIndex = v.index
+	v.anchorSet = true
 	v.index = target
 
-	return v.showCurrent(sync)
+	return v.showCurrent(syncVP)
 }
 
 func (v *viewer) clearAnchor() tea.Cmd {
-	if !v.compareSet {
+	if !v.anchorSet {
 		return nil
 	}
 
-	v.compareSet = false
-	v.compareIndex = -1
+	v.anchorSet = false
+	v.anchorIndex = -1
 
 	return v.setStatus("anchor cleared")
 }
@@ -164,7 +164,7 @@ func (v *viewer) resetView() tea.Cmd {
 }
 
 func (v *viewer) redraw() tea.Cmd {
-	v.canvasText = true
+	v.hasCanvasText = true
 	v.halfblock = halfblockCache{}
 
 	return tea.Batch(tea.ClearScreen, v.hidePlacement(), v.relayout())
@@ -312,7 +312,7 @@ func (v *viewer) openExternally(quitOnSuccess bool) tea.Cmd {
 	}
 }
 
-func (v *viewer) trashable() (string, tea.Cmd) {
+func (v *viewer) trashTargetPath() (string, tea.Cmd) {
 	switch path := v.currentPath(); path {
 	case "":
 		return "", nil
@@ -332,7 +332,7 @@ func (v *viewer) trashPath(path string) tea.Cmd {
 }
 
 func (v *viewer) trashNow() tea.Cmd {
-	path, refusal := v.trashable()
+	path, refusal := v.trashTargetPath()
 	if path == "" {
 		return refusal
 	}
@@ -345,7 +345,7 @@ func (v *viewer) askTrash() tea.Cmd {
 		return v.trashNow()
 	}
 
-	path, refusal := v.trashable()
+	path, refusal := v.trashTargetPath()
 	if path == "" {
 		return refusal
 	}
@@ -430,16 +430,16 @@ func (v *viewer) forget(index int) tea.Cmd {
 	}
 
 	switch {
-	case index == v.compareIndex:
-		v.compareSet = false
-		v.compareIndex = -1
-	case index < v.compareIndex:
-		v.compareIndex--
+	case index == v.anchorIndex:
+		v.anchorSet = false
+		v.anchorIndex = -1
+	case index < v.anchorIndex:
+		v.anchorIndex--
 	}
 
 	if len(v.paths) < minCompareImages {
-		v.compareSet = false
-		v.compareIndex = -1
+		v.anchorSet = false
+		v.anchorIndex = -1
 	}
 
 	return v.deleteUploads(path)

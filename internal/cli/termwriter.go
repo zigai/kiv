@@ -18,7 +18,7 @@ func newTermWriter(file *os.File) *termWriter {
 	return &termWriter{file: file}
 }
 
-func (w *termWriter) WriteRaw(seq string) {
+func (w *termWriter) writeRaw(seq string) {
 	if seq == "" {
 		return
 	}
@@ -34,7 +34,7 @@ func (w *termWriter) WriteRaw(seq string) {
 	_, _ = io.WriteString(w.file, seq)
 }
 
-func (w *termWriter) close(seq string) {
+func (w *termWriter) finish(seq string) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 

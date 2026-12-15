@@ -102,9 +102,9 @@ func Discover(ctx context.Context, paths []string, opts DiscoverOptions) ([]stri
 	return result, 0, nil
 }
 
-// ResolveSingleFile resolves raw to an absolute path that exists, reporting
+// ResolvePath resolves raw to an absolute path that exists, reporting
 // whether it names a directory.
-func ResolveSingleFile(raw string) (string, bool, error) {
+func ResolvePath(raw string) (string, bool, error) {
 	abs, err := filepath.Abs(raw)
 	if err != nil {
 		return "", false, fmt.Errorf("resolve path %q: %w", raw, err)
@@ -224,7 +224,7 @@ func compareFoldedASCII(ac byte, bc byte) int {
 }
 
 func discoverSingle(ctx context.Context, raw string, opts DiscoverOptions) ([]string, int, error) {
-	abs, isDir, err := ResolveSingleFile(raw)
+	abs, isDir, err := ResolvePath(raw)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -254,7 +254,7 @@ func discoverSingle(ctx context.Context, raw string, opts DiscoverOptions) ([]st
 }
 
 func expandArgument(ctx context.Context, raw string, opts DiscoverOptions) ([]string, error) {
-	abs, isDir, err := ResolveSingleFile(raw)
+	abs, isDir, err := ResolvePath(raw)
 	if err != nil {
 		return nil, err
 	}

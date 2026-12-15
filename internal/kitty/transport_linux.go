@@ -11,8 +11,8 @@ import (
 
 var shmSequence atomic.Uint64
 
-func writeUnnamedShm(data []byte) (*os.File, error) {
-	file, err := openUnnamedShm()
+func createUnnamedSHM(data []byte) (*os.File, error) {
+	file, err := openUnnamedSHM()
 	if err != nil {
 		return nil, err
 	}
@@ -28,13 +28,13 @@ func writeUnnamedShm(data []byte) (*os.File, error) {
 
 // The object gets its name only once it is complete, so an interrupted or
 // abandoned conversion leaves nothing behind in /dev/shm.
-func createUnnamedShm(size int, fill func(dst []byte)) (*os.File, error) {
-	file, err := openUnnamedShm()
+func createUnnamedSHMFunc(size int, fill func(dst []byte)) (*os.File, error) {
+	file, err := openUnnamedSHM()
 	if err != nil {
 		return nil, err
 	}
 
-	err = fillShm(file, size, fill)
+	err = fillSHM(file, size, fill)
 	if err != nil {
 		_ = file.Close()
 
@@ -44,8 +44,8 @@ func createUnnamedShm(size int, fill func(dst []byte)) (*os.File, error) {
 	return file, nil
 }
 
-func createShmProbe() (string, error) {
-	file, err := openUnnamedShm()
+func createSHMProbe() (string, error) {
+	file, err := openUnnamedSHM()
 	if err != nil {
 		return "", err
 	}
@@ -57,10 +57,10 @@ func createShmProbe() (string, error) {
 		return "", fmt.Errorf("write shared memory: %w", err)
 	}
 
-	return linkShm(file, shmProbePrefix)
+	return linkSHM(file, shmProbePrefix)
 }
 
-func openUnnamedShm() (*os.File, error) {
+func openUnnamedSHM() (*os.File, error) {
 	file, err := os.OpenFile(shmDir, os.O_RDWR|unix.O_TMPFILE, 0o600)
 	if err != nil {
 		return nil, fmt.Errorf("create shared memory: %w", err)
@@ -69,13 +69,13 @@ func openUnnamedShm() (*os.File, error) {
 	return file, nil
 }
 
-func fillShm(file *os.File, size int, fill func(dst []byte)) error {
+func fillSHM(file *os.File, size int, fill func(dst []byte)) error {
 	err := file.Truncate(int64(size))
 	if err != nil {
 		return fmt.Errorf("resize: %w", err)
 	}
 
-	err = reserveShm(file, size)
+	err = reserveSHM(file, size)
 	if err != nil {
 		return err
 	}
@@ -99,7 +99,7 @@ func fillShm(file *os.File, size int, fill func(dst []byte)) error {
 
 // Writing to a mapped page that a full /dev/shm cannot back kills the process
 // with SIGBUS, so the pages are reserved while a shortage is still an error.
-func reserveShm(file *os.File, size int) error {
+func reserveSHM(file *os.File, size int) error {
 	for {
 		err := unix.Fallocate(int(file.Fd()), 0, 0, int64(size))
 		if errors.Is(err, unix.EINTR) {
@@ -114,7 +114,7 @@ func reserveShm(file *os.File, size int) error {
 	}
 }
 
-func linkShm(file *os.File, prefix string) (string, error) {
+func linkSHM(file *os.File, prefix string) (string, error) {
 	source := fmt.Sprintf("/proc/self/fd/%d", file.Fd())
 
 	for {

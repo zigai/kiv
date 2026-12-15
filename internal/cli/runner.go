@@ -44,9 +44,10 @@ const (
 )
 
 const (
-	inputReady inputWait = iota
-	inputTimeout
-	inputCanceled
+	inputWaitUnspecified inputWait = iota
+	inputWaitReady
+	inputWaitTimeout
+	inputWaitCanceled
 )
 
 var errCommandPanic = errors.New("command panicked")
@@ -107,7 +108,7 @@ func runModel(
 	size := kitty.DetectWindowSize(sizeFD)
 	r := newRunner(model, out, size.Cols, size.Rows)
 
-	defer out.close(exitSequence)
+	defer out.finish(exitSequence)
 
 	var workers sync.WaitGroup
 
@@ -161,7 +162,7 @@ func (r *runner) run(ctx context.Context) error {
 	r.dispatch(r.model.Init()) //nolint:contextcheck // The model holds its session context.
 
 	r.content = r.model.View().Content
-	r.out.WriteRaw(enterSequence + r.frame(r.content))
+	r.out.writeRaw(enterSequence + r.frame(r.content))
 
 	// Images can go up right away, as the first frame is already on the screen.
 	r.update(ctx, tui.AltScreenEnteredMsg{})
@@ -190,7 +191,7 @@ func (r *runner) handle(ctx context.Context, msg tea.Msg) (bool, error) {
 			r.dispatch(cmd)
 		}
 	case tea.RawMsg:
-		r.out.WriteRaw(fmt.Sprint(msg.Msg))
+		r.out.writeRaw(fmt.Sprint(msg.Msg))
 	case inputErrMsg:
 		return true, msg.err
 	case commandPanicMsg:
@@ -236,7 +237,7 @@ func (r *runner) render() {
 	}
 
 	r.content = content
-	r.out.WriteRaw(r.frame(content))
+	r.out.writeRaw(r.frame(content))
 }
 
 func (r *runner) frame(content string) string {
@@ -315,14 +316,16 @@ func (r *runner) readInput(fd int, cancelFD int) {
 		}
 
 		switch wait {
-		case inputCanceled:
+		case inputWaitCanceled:
 			return
-		case inputTimeout:
+		case inputWaitTimeout:
 			parser.flush(pending, r.send)
 			pending = pending[:0]
 
 			continue
-		case inputReady:
+		case inputWaitReady:
+		case inputWaitUnspecified:
+			continue
 		}
 
 		n, err := unix.Read(fd, buf)

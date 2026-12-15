@@ -31,13 +31,13 @@ func waitInput(fd int, cancelFD int, timeout time.Duration) (inputWait, error) {
 		case errors.Is(err, unix.EINTR):
 			continue
 		case err != nil:
-			return inputReady, fmt.Errorf("wait for terminal input: %w", err)
+			return inputWaitUnspecified, fmt.Errorf("wait for terminal input: %w", err)
 		case fds[1].Revents != 0:
-			return inputCanceled, nil
+			return inputWaitCanceled, nil
 		case fds[0].Revents != 0:
-			return inputReady, nil
+			return inputWaitReady, nil
 		case n == 0:
-			return inputTimeout, nil
+			return inputWaitTimeout, nil
 		}
 	}
 }

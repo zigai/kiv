@@ -34,42 +34,44 @@ type clipboardSystem struct {
 }
 
 // CopyImagePNG places PNG-encoded data on the system clipboard.
-func CopyImagePNG(ctx context.Context, pngBytes []byte) error {
-	return copyImageWith(ctx, clipboardSystem{
+func CopyImagePNG(ctx context.Context, data []byte) error {
+	system := clipboardSystem{
 		goos:     runtime.GOOS,
 		getenv:   os.Getenv,
 		lookPath: exec.LookPath,
 		cacheDir: os.UserCacheDir,
 		run:      runClipboardTool,
-	}, pngBytes)
+	}
+
+	return system.copyImagePNG(ctx, data)
 }
 
-func copyImageWith(ctx context.Context, system clipboardSystem, pngBytes []byte) error {
-	if len(pngBytes) == 0 {
+func (s clipboardSystem) copyImagePNG(ctx context.Context, data []byte) error {
+	if len(data) == 0 {
 		return ErrEmptyImage
 	}
 
-	if system.goos == darwinOS {
-		return system.copyDarwin(ctx, pngBytes)
+	if s.goos == darwinOS {
+		return s.copyDarwin(ctx, data)
 	}
 
-	wlCopy, wlErr := system.lookPath("wl-copy")
-	if wlErr == nil && system.getenv("WAYLAND_DISPLAY") != "" {
-		return system.run(ctx, pngBytes, wlCopy, "--type", pngMIME)
+	wlCopy, wlErr := s.lookPath("wl-copy")
+	if wlErr == nil && s.getenv("WAYLAND_DISPLAY") != "" {
+		return s.run(ctx, data, wlCopy, "--type", pngMIME)
 	}
 
-	if xclip, err := system.lookPath("xclip"); err == nil {
-		return system.run(ctx, pngBytes, xclip, "-selection", "clipboard", "-t", pngMIME, "-i")
+	if xclip, err := s.lookPath("xclip"); err == nil {
+		return s.run(ctx, data, xclip, "-selection", "clipboard", "-t", pngMIME, "-i")
 	}
 
 	if wlErr == nil {
-		return system.run(ctx, pngBytes, wlCopy, "--type", pngMIME)
+		return s.run(ctx, data, wlCopy, "--type", pngMIME)
 	}
 
 	return ErrNoClipboardTool
 }
 
-func (s clipboardSystem) copyDarwin(ctx context.Context, pngBytes []byte) error {
+func (s clipboardSystem) copyDarwin(ctx context.Context, data []byte) error {
 	osascript, err := s.lookPath("osascript")
 	if err != nil {
 		return fmt.Errorf("find osascript: %w", err)
@@ -90,7 +92,7 @@ func (s clipboardSystem) copyDarwin(ctx context.Context, pngBytes []byte) error 
 		return fmt.Errorf("create clipboard file: %w", err)
 	}
 
-	_, writeErr := file.Write(pngBytes)
+	_, writeErr := file.Write(data)
 
 	err = errors.Join(writeErr, file.Close())
 	if err == nil {

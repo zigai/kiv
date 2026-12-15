@@ -53,9 +53,9 @@ type pngStream struct {
 // inflated, overlapping inflation, unfiltering, and scaling, and never holds
 // the full-size image. ok is false for files it leaves to the full decoder,
 // which also reports their errors.
-func thumbnailPNG(ctx context.Context, data []byte, maxDim int) (*scaledPNG, bool, error) {
+func thumbnailPNG(ctx context.Context, data []byte, maxDimension int) (*scaledPNG, bool, error) {
 	info, meta, ok := inspectPNG(data)
-	if !ok || !streamScaleablePNG(data, meta) {
+	if !ok || !canStreamScalePNG(data, meta) {
 		return nil, false, nil
 	}
 
@@ -67,8 +67,8 @@ func thumbnailPNG(ctx context.Context, data []byte, maxDim int) (*scaledPNG, boo
 	w, h := info.width, info.height
 
 	dstW, dstH := w, h
-	if longest := max(w, h); longest > maxDim {
-		scale := float64(maxDim) / float64(longest)
+	if longest := max(w, h); longest > maxDimension {
+		scale := float64(maxDimension) / float64(longest)
 		dstW = max(1, int(math.Round(float64(w)*scale)))
 		dstH = max(1, int(math.Round(float64(h)*scale)))
 	}
@@ -106,10 +106,10 @@ func thumbnailPNG(ctx context.Context, data []byte, maxDim int) (*scaledPNG, boo
 	}, true, nil
 }
 
-// streamScaleablePNG reports whether the streaming scaler handles this PNG: an
+// canStreamScalePNG reports whether the streaming scaler handles this PNG: an
 // 8-bit non-interlaced image with no transparency chunk and no orientation
 // baked into its EXIF block.
-func streamScaleablePNG(data []byte, meta pngMetadata) bool {
+func canStreamScalePNG(data []byte, meta pngMetadata) bool {
 	if data[pngDepthOffset] != 8 || data[pngInterlaceOffset] != 0 || meta.transparency != nil {
 		return false
 	}
@@ -168,9 +168,9 @@ func (p *pngStream) scale(ctx context.Context, compressed io.Reader) (*image.NRG
 	inflated := make(chan rowBatch)
 	unfiltered := make(chan rowBatch)
 
-	done := make(chan struct{})
+	inflateDone := make(chan struct{})
 	go func() {
-		defer close(done)
+		defer close(inflateDone)
 
 		p.inflate(ctx, compressed, free, inflated)
 	}()
@@ -185,7 +185,7 @@ func (p *pngStream) scale(ctx context.Context, compressed io.Reader) (*image.NRG
 	out, err := p.accumulate(unfiltered, free)
 
 	cancel()
-	<-done
+	<-inflateDone
 	<-unfilterDone
 
 	return out, err
@@ -341,28 +341,28 @@ func (p *pngStream) accumulate(in <-chan rowBatch, free chan<- []byte) (*image.N
 	return out, nil
 }
 
-func unfilterRow(filter byte, cur []byte, prev []byte, bpp int) error {
+func unfilterRow(filter byte, cur []byte, prev []byte, pixelSize int) error {
 	switch filter {
 	case pngFilterNone:
 	case pngFilterSub:
-		for i := bpp; i < len(cur); i++ {
-			cur[i] += cur[i-bpp]
+		for i := pixelSize; i < len(cur); i++ {
+			cur[i] += cur[i-pixelSize]
 		}
 	case pngFilterUp:
 		for i, p := range prev[:len(cur)] {
 			cur[i] += p
 		}
 	case pngFilterAverage:
-		for i := range bpp {
+		for i := range pixelSize {
 			cur[i] += prev[i] / pngAverageDivisor
 		}
 
-		for i := bpp; i < len(cur); i++ {
-			avg := (int(cur[i-bpp]) + int(prev[i])) / pngAverageDivisor
+		for i := pixelSize; i < len(cur); i++ {
+			avg := (int(cur[i-pixelSize]) + int(prev[i])) / pngAverageDivisor
 			cur[i] += uint8(avg) //nolint:gosec // at most 255
 		}
 	case pngFilterPaeth:
-		unfilterPaeth(cur, prev, bpp)
+		unfilterPaeth(cur, prev, pixelSize)
 	default:
 		return fmt.Errorf("%w: png filter %d", ErrUnsupported, filter)
 	}
@@ -372,13 +372,13 @@ func unfilterRow(filter byte, cur []byte, prev []byte, bpp int) error {
 
 // unfilterPaeth walks each channel separately so its left and upper-left
 // neighbors stay in registers.
-func unfilterPaeth(cur []byte, prev []byte, bpp int) {
+func unfilterPaeth(cur []byte, prev []byte, pixelSize int) {
 	prev = prev[:len(cur)]
 
-	for ch := range bpp {
+	for ch := range pixelSize {
 		var a, c int32
 
-		for i := ch; i < len(cur); i += bpp {
+		for i := ch; i < len(cur); i += pixelSize {
 			b := int32(prev[i])
 			pa, pb := b-c, a-c
 			pc := abs32(pa + pb)
@@ -405,7 +405,7 @@ func abs32(v int32) int32 {
 
 func expandRGB(dst []byte, src []byte) {
 	for len(src) >= pngRGBPixelSize {
-		dst[0], dst[1], dst[2], dst[3] = src[0], src[1], src[2], opaque
+		dst[0], dst[1], dst[2], dst[3] = src[0], src[1], src[2], opaqueAlpha
 		src, dst = src[pngRGBPixelSize:], dst[rgbaPixelSize:]
 	}
 }

@@ -25,7 +25,7 @@ const (
 	headerBytes       = 64
 	defaultCellW      = 10
 	defaultCellH      = 20
-	tmuxQueryLimit    = 500 * time.Millisecond
+	tmuxQueryTimeout  = 500 * time.Millisecond
 	tmuxModalFields   = 3
 	// image_support and image-size-limit are reported before pane_modal_flag.
 	tmuxCoreFields = 2
@@ -50,8 +50,8 @@ const (
 // FramingDirect is the default zero value.
 type Framing int
 
-// TmuxCaps describes how Kitty graphics behave inside the current tmux server.
-type TmuxCaps struct {
+// TmuxCapabilities describes how Kitty graphics behave inside the current tmux server.
+type TmuxCapabilities struct {
 	Framing       Framing
 	MaxImageBytes int64  // 0 when unknown or unbounded
 	PopupPane     string // pane ID when running inside a tmux modal popup
@@ -95,12 +95,12 @@ func DetectCellPixels(fd int) (int, int) {
 // size limit enforced by tmux. Inside a tmux server compiled with native image
 // support (#{image_support} == 1), direct APC sequences are preferred so tmux
 // handles clipping, popups, and GPU-crop reuse.
-func DetectTmux(ctx context.Context) TmuxCaps {
+func DetectTmux(ctx context.Context) TmuxCapabilities {
 	if os.Getenv("TMUX") == "" {
-		return TmuxCaps{Framing: FramingDirect, MaxImageBytes: 0, PopupPane: ""}
+		return TmuxCapabilities{Framing: FramingDirect, MaxImageBytes: 0, PopupPane: ""}
 	}
 
-	queryCtx, cancel := context.WithTimeout(ctx, tmuxQueryLimit)
+	queryCtx, cancel := context.WithTimeout(ctx, tmuxQueryTimeout)
 	defer cancel()
 
 	pane, hasPane := parseTmuxPaneID(os.Getenv("TMUX_PANE"))
@@ -118,12 +118,12 @@ func DetectTmux(ctx context.Context) TmuxCaps {
 	//nolint:gosec // G702: fixed tmux display-message args with %<uint> target.
 	out, err := exec.CommandContext(queryCtx, "tmux", args...).Output()
 	if err != nil {
-		return TmuxCaps{Framing: FramingTmuxPassthrough, MaxImageBytes: 0, PopupPane: ""}
+		return TmuxCapabilities{Framing: FramingTmuxPassthrough, MaxImageBytes: 0, PopupPane: ""}
 	}
 
 	fields := strings.Fields(string(out))
 	if len(fields) == 0 || fields[0] != "1" {
-		return TmuxCaps{Framing: FramingTmuxPassthrough, MaxImageBytes: 0, PopupPane: ""}
+		return TmuxCapabilities{Framing: FramingTmuxPassthrough, MaxImageBytes: 0, PopupPane: ""}
 	}
 
 	var maxBytes int64
@@ -139,7 +139,7 @@ func DetectTmux(ctx context.Context) TmuxCaps {
 		popupPane = pane
 	}
 
-	return TmuxCaps{Framing: FramingDirect, MaxImageBytes: maxBytes, PopupPane: popupPane}
+	return TmuxCapabilities{Framing: FramingDirect, MaxImageBytes: maxBytes, PopupPane: popupPane}
 }
 
 // UploadPNG encodes a PNG payload into chunked Kitty graphics transmit
@@ -156,12 +156,12 @@ func UploadPNG(id uint32, pngData []byte, framing Framing) string {
 	}
 
 	var (
-		hdrBuf [headerBytes]byte
-		b64Buf [encodedChunkBytes]byte
-		b      strings.Builder
+		headerBuf  [headerBytes]byte
+		encodedBuf [encodedChunkBytes]byte
+		b          strings.Builder
 	)
 
-	header := append(hdrBuf[:0], "a=t,f=100,i="...)
+	header := append(headerBuf[:0], "a=t,f=100,i="...)
 	header = strconv.AppendUint(header, uint64(id), decimalBase)
 	header = append(header, ",q=2,"...)
 
@@ -184,8 +184,8 @@ func UploadPNG(id uint32, pngData []byte, framing Framing) string {
 			b.WriteString(lastChunk)
 		}
 
-		base64.StdEncoding.Encode(b64Buf[:], chunk)
-		b.Write(b64Buf[:base64.StdEncoding.EncodedLen(len(chunk))])
+		base64.StdEncoding.Encode(encodedBuf[:], chunk)
+		b.Write(encodedBuf[:base64.StdEncoding.EncodedLen(len(chunk))])
 		b.WriteString(end)
 	}
 

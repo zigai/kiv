@@ -56,7 +56,7 @@ func TrashFile(ctx context.Context, path string) error {
 // TrashXDG moves path into trashRoot following the FreeDesktop.org Trash
 // specification, creating the trash directories when needed.
 func TrashXDG(path string, trashRoot string) error {
-	return trashXDGWith(path, trashRoot, os.Rename)
+	return trashXDGWithRename(path, trashRoot, os.Rename)
 }
 
 func existingAbsPath(path string) (string, error) {
@@ -125,7 +125,7 @@ func defaultTrashRoot() (string, error) {
 	return filepath.Join(home, ".local", "share", "Trash"), nil
 }
 
-func trashXDGWith(path string, trashRoot string, rename renameFunc) error {
+func trashXDGWithRename(path string, trashRoot string, rename renameFunc) error {
 	absPath, err := existingAbsPath(path)
 	if err != nil {
 		return err

@@ -122,7 +122,7 @@ func TestDefaultBindingsListEveryActionInScope(t *testing.T) {
 	}
 }
 
-func TestLookupAction(t *testing.T) {
+func TestLookupSpecByName(t *testing.T) {
 	t.Parallel()
 
 	tests := []struct {
@@ -140,9 +140,9 @@ func TestLookupAction(t *testing.T) {
 	}
 
 	for _, tt := range tests {
-		spec, ok := LookupAction(tt.scope, tt.name)
+		spec, ok := LookupSpecByName(tt.scope, tt.name)
 		if ok != tt.found || spec.Action != tt.want {
-			t.Errorf("LookupAction(%s, %q) = %v, %v; want %v, %v",
+			t.Errorf("LookupSpecByName(%s, %q) = %v, %v; want %v, %v",
 				tt.scope, tt.name, spec.Action, ok, tt.want, tt.found)
 		}
 	}

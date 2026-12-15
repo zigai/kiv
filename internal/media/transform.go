@@ -180,7 +180,7 @@ func ApplyTransform(src image.Image, tr Transform) image.Image {
 			x, y = srcW-1-y, x
 		}
 
-		return y*in.Stride + x*nrgbaPixelSize
+		return y*in.Stride + x*rgbaPixelSize
 	}
 
 	// The mapping is linear, so two steps describe it for every pixel.
@@ -190,10 +190,10 @@ func ApplyTransform(src image.Image, tr Transform) image.Image {
 
 	for y := range dstH {
 		from := origin + y*stepY
-		row := out.Pix[y*out.Stride:][:dstW*nrgbaPixelSize]
+		row := out.Pix[y*out.Stride:][:dstW*rgbaPixelSize]
 
-		for to := 0; to < len(row); to += nrgbaPixelSize {
-			*(*[nrgbaPixelSize]byte)(row[to:]) = [nrgbaPixelSize]byte(in.Pix[from:])
+		for to := 0; to < len(row); to += rgbaPixelSize {
+			*(*[rgbaPixelSize]byte)(row[to:]) = [rgbaPixelSize]byte(in.Pix[from:])
 			from += stepX
 		}
 	}
@@ -241,8 +241,8 @@ func CompositeBackground(src image.Image, bg Background) image.Image {
 // static image on the dark background keeps its original PNG bytes, or encodes
 // them on first use, including any transparency, and returns SourceImage, which
 // is nil for pixels decoded on demand.
-func (img *Image) Render(frameIdx int, tr Transform, bg Background) (image.Image, []byte, error) {
-	rendered, pngBytes, err := img.render(frameIdx, tr, bg)
+func (img *Image) Render(frameIndex int, tr Transform, bg Background) (image.Image, []byte, error) {
+	rendered, pngBytes, err := img.render(frameIndex, tr, bg)
 	if err != nil {
 		return nil, nil, fmt.Errorf("render %q: %w", img.Path, err)
 	}
@@ -255,15 +255,15 @@ func (img *Image) Render(frameIdx int, tr Transform, bg Background) (image.Image
 //
 //exhaustruct:optional
 type RenderLimits struct {
-	MaxDim   int   // maximum width or height in pixels
-	MaxBytes int64 // maximum decoded RGBA bytes and encoded PNG bytes
+	MaxDimension int   // maximum width or height in pixels
+	MaxBytes     int64 // maximum decoded RGBA bytes and encoded PNG bytes
 }
 
 // RenderCapped behaves like [Image.Render] while downscaling the output so its
 // dimensions, decoded RGBA pixels, and PNG payload fit within limits. It
 // returns the pixel dimensions of the encoded PNG.
 func (img *Image) RenderCapped(
-	frameIdx int,
+	frameIndex int,
 	tr Transform,
 	bg Background,
 	limits RenderLimits,
@@ -272,7 +272,7 @@ func (img *Image) RenderCapped(
 	dstW, dstH := fitLimits(w, h, limits)
 
 	if dstW == w && dstH == h {
-		_, pngBytes, err := img.Render(frameIdx, tr, bg)
+		_, pngBytes, err := img.Render(frameIndex, tr, bg)
 		if err != nil {
 			return 0, 0, nil, err
 		}
@@ -282,7 +282,7 @@ func (img *Image) RenderCapped(
 		}
 	}
 
-	rendered := img.RenderImage(frameIdx, tr, bg)
+	rendered := img.RenderImage(frameIndex, tr, bg)
 
 	return img.encodeCapped(rendered, dstW, dstH, limits.MaxBytes)
 }
@@ -290,12 +290,12 @@ func (img *Image) RenderCapped(
 // RenderImageCapped behaves like [Image.RenderImage] while downscaling the
 // result to fit within limits.
 func (img *Image) RenderImageCapped(
-	frameIdx int,
+	frameIndex int,
 	tr Transform,
 	bg Background,
 	limits RenderLimits,
 ) image.Image {
-	rendered := img.RenderImage(frameIdx, tr, bg)
+	rendered := img.RenderImage(frameIndex, tr, bg)
 	bounds := rendered.Bounds()
 	srcW, srcH := bounds.Dx(), bounds.Dy()
 
@@ -304,7 +304,7 @@ func (img *Image) RenderImageCapped(
 		return rendered
 	}
 
-	return downscaleThumbnail(rendered, !img.HasAlpha, dstW, dstH)
+	return downscale(rendered, !img.HasAlpha, dstW, dstH)
 }
 
 func (img *Image) encodeCapped(
@@ -320,7 +320,7 @@ func (img *Image) encodeCapped(
 	for {
 		out := rendered
 		if curW != srcW || curH != srcH {
-			out = downscaleThumbnail(rendered, !img.HasAlpha, curW, curH)
+			out = downscale(rendered, !img.HasAlpha, curW, curH)
 		}
 
 		level := png.BestSpeed
@@ -352,19 +352,19 @@ func fitLimits(w int, h int, limits RenderLimits) (int, int) {
 
 	dstW, dstH := w, h
 
-	if limits.MaxDim > 0 && max(dstW, dstH) > limits.MaxDim {
+	if limits.MaxDimension > 0 && max(dstW, dstH) > limits.MaxDimension {
 		if dstW >= dstH {
 			dstH = min(
-				limits.MaxDim,
-				max(1, int(math.Round(float64(dstH)*float64(limits.MaxDim)/float64(dstW)))),
+				limits.MaxDimension,
+				max(1, int(math.Round(float64(dstH)*float64(limits.MaxDimension)/float64(dstW)))),
 			)
-			dstW = limits.MaxDim
+			dstW = limits.MaxDimension
 		} else {
 			dstW = min(
-				limits.MaxDim,
-				max(1, int(math.Round(float64(dstW)*float64(limits.MaxDim)/float64(dstH)))),
+				limits.MaxDimension,
+				max(1, int(math.Round(float64(dstW)*float64(limits.MaxDimension)/float64(dstH)))),
 			)
-			dstH = limits.MaxDim
+			dstH = limits.MaxDimension
 		}
 	}
 
@@ -397,11 +397,11 @@ func fitPixelBudget(w int, h int, maxPixels int64) (int, int) {
 }
 
 // RenderImage is [Image.Render] without the PNG encoding.
-func (img *Image) RenderImage(frameIdx int, tr Transform, bg Background) image.Image {
-	return img.renderFrame(img.FrameImage(frameIdx), tr, bg)
+func (img *Image) RenderImage(frameIndex int, tr Transform, bg Background) image.Image {
+	return img.renderFrame(img.FrameImage(frameIndex), tr, bg)
 }
 
-func (img *Image) render(frameIdx int, tr Transform, bg Background) (image.Image, []byte, error) {
+func (img *Image) render(frameIndex int, tr Transform, bg Background) (image.Image, []byte, error) {
 	untouched := tr.IsIdentity() && (bg == BackgroundDark || !img.HasAlpha)
 
 	if untouched && !img.IsAnimated() {
@@ -410,7 +410,7 @@ func (img *Image) render(frameIdx int, tr Transform, bg Background) (image.Image
 		return img.SourceImage, pngBytes, err
 	}
 
-	frame, err := img.decodeFrame(frameIdx)
+	frame, err := img.decodeFrame(frameIndex)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -424,15 +424,15 @@ func (img *Image) render(frameIdx int, tr Transform, bg Background) (image.Image
 		return rendered, pngBytes, err
 	}
 
-	pngBytes, err := img.encodeFrame(frameIdx, rendered, untouched)
+	pngBytes, err := img.encodeFrame(frameIndex, rendered, untouched)
 
 	return rendered, pngBytes, err
 }
 
 func (img *Image) stillPNG() ([]byte, error) {
 	// Holding the lock while encoding keeps concurrent callers from repeating it.
-	img.framePNGMu.Lock()
-	defer img.framePNGMu.Unlock()
+	img.mu.Lock()
+	defer img.mu.Unlock()
 
 	if len(img.PNGBytes) > 0 {
 		return img.PNGBytes, nil
@@ -494,15 +494,15 @@ func (img *Image) encodeFrame(idx int, rendered image.Image, cacheable bool) ([]
 }
 
 func (img *Image) cachedFramePNG(idx int) []byte {
-	img.framePNGMu.Lock()
-	defer img.framePNGMu.Unlock()
+	img.mu.Lock()
+	defer img.mu.Unlock()
 
 	return img.Frames[img.wrapFrame(idx)].PNGBytes
 }
 
 func (img *Image) cacheFramePNG(idx int, pngBytes []byte) {
-	img.framePNGMu.Lock()
-	defer img.framePNGMu.Unlock()
+	img.mu.Lock()
+	defer img.mu.Unlock()
 
 	img.Frames[img.wrapFrame(idx)].PNGBytes = pngBytes
 }
@@ -552,7 +552,7 @@ func checkerRow(width int, first uint8, second uint8) []byte {
 			level = second
 		}
 
-		row = append(row, level, level, level, opaque)
+		row = append(row, level, level, level, opaqueAlpha)
 	}
 
 	return row

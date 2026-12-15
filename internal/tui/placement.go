@@ -154,8 +154,8 @@ func (v *viewer) placeSequence() string {
 		placed++
 	}
 
-	for pid := placementID + placed; pid < placementID+v.placedCount; pid++ {
-		seq.WriteString(kitty.DeletePlacement(v.activeID, pid, v.framing))
+	for placeID := placementID + placed; placeID < placementID+v.placedCount; placeID++ {
+		seq.WriteString(kitty.DeletePlacement(v.activeID, placeID, v.framing))
 	}
 
 	v.placedCount = placed
@@ -257,8 +257,8 @@ func (v *viewer) deletePlacements(id uint32, count uint32) string {
 
 	var seq strings.Builder
 
-	for pid := placementID; pid < placementID+count; pid++ {
-		seq.WriteString(kitty.DeletePlacement(id, pid, v.framing))
+	for placeID := placementID; placeID < placementID+count; placeID++ {
+		seq.WriteString(kitty.DeletePlacement(id, placeID, v.framing))
 	}
 
 	return seq.String()
@@ -293,7 +293,7 @@ func (v *viewer) showFrame() tea.Cmd {
 
 	upload, ok := v.uploads[key]
 	if !ok {
-		return v.startFrameUpload(key)
+		return v.startFrameEncode(key)
 	}
 
 	// Kitty keeps separate images for the main and alternate screens, so nothing

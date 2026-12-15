@@ -16,7 +16,7 @@ import (
 
 // mixedContent fills rows with noise, gradients, and flat runs so the encoder
 // picks every PNG filter type somewhere in the image.
-func mixedContent(img draw4, w int, h int, alpha bool) {
+func mixedContent(img pixelSetter, w int, h int, alpha bool) {
 	rng := rand.New(rand.NewPCG(7, 9))
 
 	for y := range h {
@@ -48,7 +48,7 @@ func mixedContent(img draw4, w int, h int, alpha bool) {
 	}
 }
 
-type draw4 interface {
+type pixelSetter interface {
 	Set(x int, y int, c color.Color)
 }
 
@@ -76,7 +76,7 @@ func referenceThumbnail(t *testing.T, data []byte, maxDim int) *image.NRGBA {
 	dstW := max(1, int(math.Round(float64(b.Dx())*scale)))
 	dstH := max(1, int(math.Round(float64(b.Dy())*scale)))
 
-	return toNRGBA(downscaleThumbnail(img, isOpaque(img), dstW, dstH))
+	return toNRGBA(downscale(img, isOpaque(img), dstW, dstH))
 }
 
 func pngFilters(t *testing.T, data []byte) map[byte]bool {
@@ -127,7 +127,7 @@ func TestThumbnailPNGMatchesFullDecode(t *testing.T) {
 
 			var img interface {
 				image.Image
-				draw4
+				pixelSetter
 			}
 			if tc.alpha {
 				img = image.NewNRGBA(rect)

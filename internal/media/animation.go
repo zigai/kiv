@@ -24,7 +24,6 @@ const (
 	maxAnimationBytes = 512 << 20
 	defaultFrameDelay = 100 * time.Millisecond
 	gifDelayUnit      = 10 * time.Millisecond
-	nrgbaPixelSize    = 4
 
 	anmfDurationOffset = 12
 	anmfHeaderSize     = 16
@@ -52,11 +51,11 @@ func (img *Image) IsAnimated() bool {
 	return len(img.Frames) > 1
 }
 
-// FrameImage returns the pixels of frame idx, wrapping around the frame count.
+// FrameImage returns the pixels of frame index, wrapping around the frame count.
 // Static images return the same pixels for every index, decoding them on first
 // use. Pixels that turn out to be corrupt yield a transparent image.
-func (img *Image) FrameImage(idx int) image.Image {
-	frame, err := img.decodeFrame(idx)
+func (img *Image) FrameImage(index int) image.Image {
+	frame, err := img.decodeFrame(index)
 	if err != nil {
 		return image.NewNRGBA(image.Rect(0, 0, img.Width, img.Height))
 	}
@@ -86,7 +85,7 @@ func frameLimit(w int, h int, maxFrames int) (int, error) {
 		return 0, err
 	}
 
-	limit := maxAnimationBytes / (w * h * nrgbaPixelSize)
+	limit := maxAnimationBytes / (w * h * rgbaPixelSize)
 	if limit == 0 {
 		return 0, fmt.Errorf("%w: canvas %dx%d is too large", ErrUnsupported, w, h)
 	}
@@ -241,7 +240,7 @@ func decodeAnimatedWebP(
 		return picture{}, fmt.Errorf("%w: webp has no frames", errAnimation)
 	}
 
-	frameSize := cfg.Width * cfg.Height * nrgbaPixelSize
+	frameSize := cfg.Width * cfg.Height * rgbaPixelSize
 
 	var out bytes.Buffer
 
@@ -281,7 +280,7 @@ func decodeAnimatedWebP(
 		frames = append(frames, Frame{
 			Image: &image.NRGBA{
 				Pix:    pix,
-				Stride: cfg.Width * nrgbaPixelSize,
+				Stride: cfg.Width * rgbaPixelSize,
 				Rect:   image.Rect(0, 0, cfg.Width, cfg.Height),
 			},
 			PNGBytes: nil,

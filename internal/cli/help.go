@@ -26,15 +26,15 @@ var rootFlagGroups = []flagGroup{
 	},
 	{
 		title: "Gallery",
-		names: []string{"recursive", "sort", "reverse", indexFlag, "no-gallery"},
+		names: []string{"recursive", "sort", "reverse", flagIndex, "no-gallery"},
 	},
 	{
 		title: "Config",
-		names: []string{configFlag, noConfigFlag, initConfigFlag, listKeysFlag},
+		names: []string{flagConfig, flagNoConfig, flagInitConfig, flagListKeys},
 	},
 	{
 		title: "Actions",
-		names: []string{fitSizeFlag, thumbFlag, completionFlag, "version", "help"},
+		names: []string{flagFitSize, flagThumb, flagCompletion, "version", "help"},
 	},
 }
 
@@ -89,8 +89,8 @@ func collectFlagRows(cmd *cobra.Command) ([][]flagRow, int) {
 		rows := make([]flagRow, 0, len(group.names))
 
 		for _, name := range group.names {
-			flag := lookupFlag(cmd, name)
-			if flag == nil || flag.Hidden {
+			flag, ok := lookupFlag(cmd, name)
+			if !ok || flag.Hidden {
 				continue
 			}
 
@@ -105,12 +105,14 @@ func collectFlagRows(cmd *cobra.Command) ([][]flagRow, int) {
 	return sections, maxLabel
 }
 
-func lookupFlag(cmd *cobra.Command, name string) *pflag.Flag {
+func lookupFlag(cmd *cobra.Command, name string) (*pflag.Flag, bool) {
 	if flag := cmd.Flags().Lookup(name); flag != nil {
-		return flag
+		return flag, true
 	}
 
-	return cmd.PersistentFlags().Lookup(name)
+	flag := cmd.PersistentFlags().Lookup(name)
+
+	return flag, flag != nil
 }
 
 func writeFlagSections(out io.Writer, sections [][]flagRow, gutter int, descWidth int) error {

@@ -116,7 +116,7 @@ func noiseRGBA(rect image.Rectangle) *image.RGBA {
 	return img
 }
 
-func TestDownscaleThumbnailAveragesSourceArea(t *testing.T) {
+func TestDownscaleAveragesSourceArea(t *testing.T) {
 	sizes := map[string]struct{ src, dst image.Point }{
 		"whole blocks":   {image.Pt(24, 16), image.Pt(6, 4)},
 		"odd fractional": {image.Pt(37, 23), image.Pt(11, 7)},
@@ -144,7 +144,7 @@ func TestDownscaleThumbnailAveragesSourceArea(t *testing.T) {
 			t.Run(sourceName+"/"+sizeName, func(t *testing.T) {
 				src := source(image.Rectangle{Max: size.src})
 
-				got := downscaleThumbnail(src, isOpaque(src), size.dst.X, size.dst.Y)
+				got := downscale(src, isOpaque(src), size.dst.X, size.dst.Y)
 				if got.Bounds() != (image.Rectangle{Max: size.dst}) {
 					t.Fatalf("bounds = %v, want %v at the origin", got.Bounds(), size.dst)
 				}
@@ -161,7 +161,7 @@ func TestDownscaleThumbnailAveragesSourceArea(t *testing.T) {
 	}
 }
 
-func TestDownscaleThumbnailReadsOffsetBounds(t *testing.T) {
+func TestDownscaleReadsOffsetBounds(t *testing.T) {
 	full := image.Rect(-4, -4, 60, 50)
 	crop := image.Rect(3, 5, 48, 38)
 
@@ -179,7 +179,7 @@ func TestDownscaleThumbnailReadsOffsetBounds(t *testing.T) {
 		for _, view := range []image.Image{src, src.SubImage(crop)} {
 			t.Run(name+" "+view.Bounds().String(), func(t *testing.T) {
 				dst := image.Pt(10, 8)
-				got := downscaleThumbnail(view, isOpaque(view), dst.X, dst.Y)
+				got := downscale(view, isOpaque(view), dst.X, dst.Y)
 
 				for y := range dst.Y {
 					for x := range dst.X {
@@ -192,7 +192,7 @@ func TestDownscaleThumbnailReadsOffsetBounds(t *testing.T) {
 	}
 }
 
-func TestDownscaleThumbnailWeighsColorsByAlpha(t *testing.T) {
+func TestDownscaleWeighsColorsByAlpha(t *testing.T) {
 	red := color.NRGBA{R: 255, A: 255}
 	tests := map[string]struct {
 		left, right color.NRGBA
@@ -231,7 +231,7 @@ func TestDownscaleThumbnailWeighsColorsByAlpha(t *testing.T) {
 			}
 
 			for _, src := range []image.Image{straight, premultiplied} {
-				got := downscaleThumbnail(src, isOpaque(src), 2, 1)
+				got := downscale(src, isOpaque(src), 2, 1)
 				for x := range 2 {
 					requireClose(t, image.Pt(x, 0), got.At(x, 0), tt.want, 0)
 				}
@@ -240,7 +240,7 @@ func TestDownscaleThumbnailWeighsColorsByAlpha(t *testing.T) {
 	}
 }
 
-func TestDownscaleThumbnailHandlesOtherImageTypes(t *testing.T) {
+func TestDownscaleHandlesOtherImageTypes(t *testing.T) {
 	rect := image.Rect(5, 3, 69, 35)
 	gray := image.NewGray(rect)
 	paletted := image.NewPaletted(rect, testPalette)
@@ -279,7 +279,7 @@ func TestDownscaleThumbnailHandlesOtherImageTypes(t *testing.T) {
 
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
-			got := downscaleThumbnail(tt.src, isOpaque(tt.src), 8, 4)
+			got := downscale(tt.src, isOpaque(tt.src), 8, 4)
 			if got.Bounds() != image.Rect(0, 0, 8, 4) {
 				t.Fatalf("bounds = %v, want 8x4 at the origin", got.Bounds())
 			}

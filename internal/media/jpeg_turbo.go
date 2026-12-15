@@ -92,7 +92,7 @@ func (tj *turboJPEGAPI) decode(data []byte) (picture, error) {
 		return picture{}, err
 	}
 
-	if w > math.MaxInt/nrgbaPixelSize/h || w > math.MaxInt32/nrgbaPixelSize {
+	if w > math.MaxInt/rgbaPixelSize/h || w > math.MaxInt32/rgbaPixelSize {
 		return picture{}, fmt.Errorf("%w: %dx%d is too large", ErrUnsupported, w, h)
 	}
 
@@ -107,7 +107,7 @@ func (tj *turboJPEGAPI) decode(data []byte) (picture, error) {
 		size,
 		&out.Pix[0],
 		width,
-		width*nrgbaPixelSize,
+		width*rgbaPixelSize,
 		height,
 		tjpfRGBA,
 		flags,

@@ -15,10 +15,10 @@ func TestTermWriterDropsWritesAfterClose(t *testing.T) {
 	t.Cleanup(func() { _ = r.Close() })
 
 	writer := newTermWriter(w)
-	writer.WriteRaw("frame")
-	writer.close("exit")
-	writer.WriteRaw("\x1b_Ga=d,d=A,q=2\x1b\\")
-	writer.close("exit again")
+	writer.writeRaw("frame")
+	writer.finish("exit")
+	writer.writeRaw("\x1b_Ga=d,d=A,q=2\x1b\\")
+	writer.finish("exit again")
 
 	if err := w.Close(); err != nil {
 		t.Fatal(err)

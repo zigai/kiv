@@ -22,14 +22,14 @@ type sharedPixels struct {
 	createMu sync.RWMutex
 	closed   bool
 
-	mu    sync.Mutex
-	paths map[string]struct{}
+	pathsMu sync.Mutex
+	paths   map[string]struct{}
 }
 
 func (s *sharedPixels) upload(id uint32, img image.Image) (frameUpload, error) {
 	// The conversion runs unlocked so that close never waits for it. An object
 	// that is never published has no name, so closing it frees it.
-	prepared, err := kitty.PrepareShmRGBA(img)
+	prepared, err := kitty.PrepareSHMRGBA(img)
 	if err != nil {
 		return frameUpload{}, fmt.Errorf("share pixels: %w", err)
 	}
@@ -43,19 +43,19 @@ func (s *sharedPixels) upload(id uint32, img image.Image) (frameUpload, error) {
 		return frameUpload{}, errSharedPixelsClosed
 	}
 
-	seq, path, err := prepared.Publish(id)
+	published, err := prepared.Publish(id)
 	if err != nil {
 		return frameUpload{}, fmt.Errorf("share pixels: %w", err)
 	}
 
-	s.track(path)
+	s.track(published.Path)
 
-	return frameUpload{seq: seq, shmPath: path}, nil
+	return frameUpload{seq: published.Sequence, shmPath: published.Path}, nil
 }
 
 func (s *sharedPixels) track(path string) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	s.pathsMu.Lock()
+	defer s.pathsMu.Unlock()
 
 	for known := range s.paths {
 		if _, err := os.Stat(known); errors.Is(err, os.ErrNotExist) {
@@ -71,8 +71,8 @@ func (s *sharedPixels) discard(path string) {
 		return
 	}
 
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	s.pathsMu.Lock()
+	defer s.pathsMu.Unlock()
 
 	_ = os.Remove(path) // the terminal may have unlinked it already
 	delete(s.paths, path)
@@ -84,8 +84,8 @@ func (s *sharedPixels) close() {
 
 	s.closed = true
 
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	s.pathsMu.Lock()
+	defer s.pathsMu.Unlock()
 
 	for path := range s.paths {
 		_ = os.Remove(path) // the terminal may have unlinked it already
