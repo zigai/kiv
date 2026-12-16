@@ -12,7 +12,7 @@
 - **Browse and watch:** Step through directories with fuzzy jump, play animations, and reload on file changes.
 - **Pipe in and out:** Read images from stdin, or mark selections and print their paths on exit with `-o`.
 
-![kiv terminal demo showing kiv --help, Kitty graphics viewing, zooming, panning, floating image info, rotation, gallery browsing, fuzzy jump, animated GIF playback, and marking](assets/demo.avif)
+![kiv terminal demo showing Kitty graphics viewing, zooming, panning, floating image info, rotation, gallery browsing, fuzzy jump, animated GIF playback, and marking](assets/demo.avif)
 
 ## Installation
 
@@ -122,10 +122,6 @@ Actions:
 
 ## Configuration
 
-`kiv` reads `~/.config/kiv/config.toml`, `KIV_*` environment variables, and CLI flags in that order. Pass `--config <path>` to layer another file on top, or `--no-config` to ignore files on disk. Run `kiv --init-config` to write a starter file with every setting and keybinding.
-
-Settings sit in the `[viewer]`, `[gallery]`, `[actions]`, `[theme]`, and scoped `[keys.<scope>]` tables: `[keys.global]`, `[keys.viewer]`, `[keys.overlay]`, `[keys.help]`, `[keys.info]`, `[keys.picker]`, and `[keys.confirm]`. Environment variables join the table and key with an underscore for non-keybinding settings, such as `KIV_VIEWER_BORDERLESS=true`.
-
 ```toml
 [viewer]
 bg = "dark"
@@ -147,13 +143,13 @@ quit = ["ctrl+x"]
 [keys.viewer]
 quit = ["q"]
 first_image = ["g g", "home"]
-trash = []
+trash = []                       # unbind an action
 
 [keys.overlay]
 close_overlay = ["ctrl+g"]
 ```
 
-Setting an action to `[]` unbinds it, and a space separates the keys of a sequence such as `g g`. Run `kiv --list-keys` to print every action with its active keys, or `kiv --init-config` to write them all to a file.
+The config file is at `~/.config/kiv/config.toml`.
 
 ## License
 
