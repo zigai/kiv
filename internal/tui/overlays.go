@@ -36,7 +36,8 @@ const (
 	byteUnit       = 1024
 	digitGroup     = 3
 
-	helpMouseNote = "mouse pointer: wheel zooms at cursor · drag pans"
+	helpMouseNote     = "mouse: wheel zooms · drag pans · middle/2×click 1:1 · click footer & breadcrumbs"
+	helpHintSeparator = " · "
 )
 
 var (
@@ -67,6 +68,21 @@ type helpRow struct {
 type helpGroup struct {
 	scope keymap.Scope
 	rows  []helpRow
+}
+
+type helpHintTarget int
+
+const (
+	helpHintNone helpHintTarget = iota
+	helpHintUnbound
+	helpHintActionNames
+	helpHintClose
+)
+
+type helpHintItem struct {
+	keys   string
+	label  string
+	target helpHintTarget
 }
 
 type helpWidths struct {
@@ -171,27 +187,10 @@ func (v *viewer) helpContent(cols int) ([]string, []int) {
 	return lines, starts
 }
 
-func (v *viewer) helpHint() string {
-	var hints []string
-
-	add := func(keys string, label string) {
-		if keys != "" {
-			hints = append(hints, v.styles.helpKey.Render(keys)+v.styles.dim.Render(" "+label))
-		}
-	}
-
+func (v *viewer) helpHintItems() []helpHintItem {
 	first := func(scope keymap.Scope, action keymap.Action) string {
 		return v.keys.FirstBinding(scope, action)
 	}
-
-	add(
-		first(keymap.ScopeHelp, keymap.ActionHelpToggleUnbound),
-		"unbound ("+onOff(v.helpShowUnbound)+")",
-	)
-	add(
-		first(keymap.ScopeHelp, keymap.ActionHelpToggleActionNames),
-		"action names ("+onOff(v.helpShowActionNames)+")",
-	)
 
 	scroll := slices.DeleteFunc(
 		[]string{
@@ -200,10 +199,79 @@ func (v *viewer) helpHint() string {
 		},
 		func(key string) bool { return key == "" },
 	)
-	add(strings.Join(scroll, "/"), "scroll")
-	add(first(keymap.ScopeOverlay, keymap.ActionCloseOverlay), "close")
 
-	return strings.Join(hints, v.styles.dim.Render(" · "))
+	items := []helpHintItem{
+		{
+			keys:   first(keymap.ScopeHelp, keymap.ActionHelpToggleUnbound),
+			label:  "unbound (" + onOff(v.helpShowUnbound) + ")",
+			target: helpHintUnbound,
+		},
+		{
+			keys:   first(keymap.ScopeHelp, keymap.ActionHelpToggleActionNames),
+			label:  "action names (" + onOff(v.helpShowActionNames) + ")",
+			target: helpHintActionNames,
+		},
+		{keys: strings.Join(scroll, "/"), label: "scroll", target: helpHintNone},
+		{
+			keys:   first(keymap.ScopeOverlay, keymap.ActionCloseOverlay),
+			label:  "close",
+			target: helpHintClose,
+		},
+	}
+
+	return slices.DeleteFunc(items, func(item helpHintItem) bool { return item.keys == "" })
+}
+
+func (v *viewer) helpHint() string {
+	items := v.helpHintItems()
+	hints := make([]string, 0, len(items))
+
+	for _, item := range items {
+		hints = append(
+			hints,
+			v.styles.helpKey.Render(item.keys)+v.styles.dim.Render(" "+item.label),
+		)
+	}
+
+	return strings.Join(hints, v.styles.dim.Render(helpHintSeparator))
+}
+
+func (v *viewer) helpHintAt(col int) helpHintTarget {
+	x := 0
+
+	for _, item := range v.helpHintItems() {
+		width := lipgloss.Width(item.keys + " " + item.label)
+		if col >= x && col < x+width {
+			return item.target
+		}
+
+		x += width + lipgloss.Width(helpHintSeparator)
+	}
+
+	return helpHintNone
+}
+
+func (v *viewer) helpHintTargetAt(col int, row int) helpHintTarget {
+	cols, rows := v.canvasCols(), v.canvasRows()
+
+	content, _ := v.helpContent(cols)
+	if v.overlayScroll != 0 || len(content) == 0 || rows <= 0 {
+		return helpHintNone
+	}
+
+	visible := min(len(content), rows)
+	width := lipgloss.Width(content[0])
+
+	if row != centerOffset(rows, visible) {
+		return helpHintNone
+	}
+
+	left := centerOffset(cols, width)
+	if col < left || col >= left+min(width, cols) {
+		return helpHintNone
+	}
+
+	return v.helpHintAt(col - left)
 }
 
 func onOff(on bool) string {
@@ -322,7 +390,7 @@ func (v *viewer) overlayContentRows() int {
 		return len(content)
 	case overlayInfo:
 		return len(v.infoContent(v.canvasCols()))
-	case overlayNone, overlayPicker:
+	case overlayNone, overlayPicker, overlayMenu:
 	}
 
 	return 0
@@ -466,12 +534,6 @@ func (v *viewer) viewLabel(tr media.Transform) string {
 	}
 
 	return strings.Join(append(parts, "bg: "+v.bg.String(), protocol), " · ")
-}
-
-func (v *viewer) renderCard(content []string, cols int, rows int) []string {
-	card, _ := v.cardBox(content, maxLineWidth(content), cols, rows)
-
-	return v.centerBlock(card, cols, rows)
 }
 
 func (v *viewer) cardBox(

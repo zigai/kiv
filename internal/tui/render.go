@@ -4,8 +4,6 @@ import (
 	"fmt"
 	"image"
 	"image/color"
-	"path/filepath"
-	"slices"
 	"strings"
 
 	"charm.land/lipgloss/v2"
@@ -67,10 +65,8 @@ func (v *viewer) render() string {
 	}
 
 	padding := v.styles.spaces(footerPadding)
-	footerWidth := max(v.canvasCols()-2*footerPadding, 1)
-	footer := fitLine(v.renderFooter(footerWidth), footerWidth, v.styles.base)
 
-	return v.styles.renderFrame(v.renderCanvas(), padding+footer+padding)
+	return v.styles.renderFrame(v.renderCanvas(), padding+v.footerLayout().line+padding)
 }
 
 func (v *viewer) renderBorderless() string {
@@ -80,7 +76,7 @@ func (v *viewer) renderBorderless() string {
 
 	lines := v.renderCanvas()
 	if v.trashTarget != "" {
-		lines = append(lines, fitLine(v.renderTrashPrompt(v.width), v.width, v.styles.base))
+		lines = append(lines, v.footerLayout().line)
 	}
 
 	return strings.Join(lines, "\n")
@@ -95,12 +91,13 @@ func (v *viewer) renderCanvas() []string {
 	switch {
 	case v.overlay == overlayHelp:
 		lines = v.renderHelpLines(cols, rows)
-	case v.overlay == overlayInfo:
+	case v.overlay == overlayInfo || v.overlay == overlayMenu:
 		if v.active != nil && v.loadErr == "" {
 			fill = v.canvasFill()
 		}
 
-		lines = v.renderInfoOverlay(cols, rows, fill)
+		card, rect := v.floatingCard(cols, rows)
+		lines = v.renderFloatingCard(cols, rows, fill, card, rect)
 	case v.overlay == overlayPicker:
 		lines = v.renderPickerLines(cols, rows)
 	case v.loadErr != "":
@@ -131,8 +128,31 @@ func (v *viewer) renderImageLines(cols int, rows int, fill lipgloss.Style) []str
 	}
 }
 
-func (v *viewer) renderInfoOverlay(cols int, rows int, fill lipgloss.Style) []string {
-	card, rect := v.infoCard(cols, rows)
+func (v *viewer) floatingCard(cols int, rows int) ([]string, image.Rectangle) {
+	if v.overlay == overlayMenu {
+		return v.menu.render(cols, rows, v.styles, v.marked, v.currentPath())
+	}
+
+	return v.infoCard(cols, rows)
+}
+
+func (v *viewer) floatingCardRect(cols int, rows int) image.Rectangle {
+	_, rect := v.floatingCard(cols, rows)
+
+	return rect
+}
+
+func (v *viewer) ensureMenuLayout() {
+	v.menu.render(v.canvasCols(), v.canvasRows(), v.styles, v.marked, v.currentPath())
+}
+
+func (v *viewer) renderFloatingCard(
+	cols int,
+	rows int,
+	fill lipgloss.Style,
+	card []string,
+	rect image.Rectangle,
+) []string {
 	if len(card) == 0 {
 		return nil
 	}
@@ -318,170 +338,114 @@ func (v *viewer) renderErrorLines(cols int, rows int) []string {
 	return lines
 }
 
-func (v *viewer) renderFooter(width int) string {
-	if v.trashTarget != "" {
-		return v.renderTrashPrompt(width)
+func (v *viewer) footerSpec(width int, offsetX int) footerSpec {
+	path := v.currentPath()
+
+	spec := footerSpec{
+		width:        width,
+		offsetX:      offsetX,
+		homeDir:      v.homeDir,
+		currentPath:  path,
+		statusText:   v.statusText,
+		trashTarget:  v.trashTarget,
+		trashAccept:  v.keys.FirstBinding(keymap.ScopeConfirm, keymap.ActionConfirmAccept),
+		trashCancel:  v.keys.FirstBinding(keymap.ScopeConfirm, keymap.ActionConfirmCancel),
+		overlayLabel: v.overlayLabel(),
+		overlayRange: v.overlayRange(),
+		pendingKeys:  strings.Join(v.matcher.Pending(), " "),
+		watching:     v.watching,
+		comparing:    v.anchorPath() != "",
+		markedCount:  len(v.marked),
+		isMarked:     v.marked[path],
+		galleryIndex: v.index,
+		galleryTotal: len(v.paths),
+		hasImage:     v.active != nil,
+		hovered:      v.hoverHit,
 	}
 
-	separator := v.styles.spaces(footerGap)
-	parts := v.footerParts()
-	rightBudget := width - footerGap - v.footerTextReserve(width)
+	if v.active != nil {
+		spec.transform = v.transforms[path].Label()
+		spec.frameLabel = v.frameLabel()
+		spec.imageW, spec.imageH = v.vp.ImageW, v.vp.ImageH
+		spec.zoomPercent = v.vp.ZoomPercent()
+		spec.zoomDim = v.vp.IsFitContain()
 
-	// Parts are ordered from least to most important.
-	for len(parts) > 1 && lipgloss.Width(strings.Join(parts, separator)) > rightBudget {
-		parts = parts[1:]
-	}
-
-	right := strings.Join(parts, separator)
-	left := v.renderFooterText(max(width-lipgloss.Width(right)-footerGap, 0))
-	gap := max(width-lipgloss.Width(left)-lipgloss.Width(right), 0)
-
-	return left + v.styles.spaces(gap) + right
-}
-
-func (v *viewer) footerTextReserve(width int) int {
-	if v.statusText != "" {
-		return min(lipgloss.Width(sanitizeControl(v.statusText)), width/footerTextShare)
-	}
-
-	return min(
-		lipgloss.Width(sanitizeControl(filepath.Base(v.currentPath()))),
-		width/footerPathShare,
-	)
-}
-
-func (v *viewer) renderFooterText(budget int) string {
-	if v.statusText != "" {
-		return v.styles.bright.Render(truncateRight(v.statusText, budget))
-	}
-
-	if len(v.paths) == 0 {
-		return ""
-	}
-
-	path := truncateLeft(compactPath(v.currentPath(), v.homeDir), budget)
-	dir, name := filepath.Split(path)
-
-	return v.styles.dim.Render(dir) + v.styles.bright.Render(name)
-}
-
-func (v *viewer) renderTrashPrompt(width int) string {
-	const before = "trash "
-
-	after := "?"
-	if hint := v.trashPromptHint(); hint != "" {
-		after += " [" + hint + "]"
-	}
-
-	budget := width - lipgloss.Width(before+after)
-	name := truncateRight(filepath.Base(v.trashTarget), budget)
-
-	return v.styles.bright.Render(before + name + after)
-}
-
-func (v *viewer) trashPromptHint() string {
-	var keys []string
-
-	for _, action := range []keymap.Action{keymap.ActionConfirmAccept, keymap.ActionConfirmCancel} {
-		if key := v.keys.FirstBinding(keymap.ScopeConfirm, action); key != "" {
-			keys = append(keys, key)
+		if v.vp.FitMode == viewport.FitWidth || v.vp.FitMode == viewport.FitHeight {
+			spec.fitBadge = v.vp.FitMode.String()
 		}
 	}
 
-	return strings.Join(keys, "/")
+	return spec
 }
 
-func (v *viewer) footerParts() []string {
-	var parts []string
-
+func (v *viewer) overlayLabel() string {
 	switch v.overlay {
 	case overlayHelp:
-		parts = v.overlayPill(" HELP ")
+		return " HELP "
 	case overlayInfo:
-		parts = v.overlayPill(" INFO ")
+		return " INFO "
 	case overlayPicker:
-		parts = []string{v.styles.pill.Render(" JUMP ")}
+		return " JUMP "
+	case overlayMenu:
+		if v.menu.mode == menuModeDirectory {
+			return " BROWSE "
+		}
+
+		return " JUMP "
 	case overlayNone:
-		parts = slices.DeleteFunc(
-			slices.Concat(v.modeParts(), v.galleryParts(), v.imageParts()),
-			func(part string) bool { return lipgloss.Width(part) == 0 },
-		)
 	}
 
-	if pending := v.matcher.Pending(); len(pending) > 0 {
-		parts = append(parts, v.styles.pill.Render(" "+strings.Join(pending, " ")+" … "))
-	}
-
-	return parts
+	return ""
 }
 
-func (v *viewer) overlayPill(label string) []string {
-	pill := v.styles.pill.Render(label)
+func (v *viewer) overlayRange() string {
+	if v.overlay != overlayHelp && v.overlay != overlayInfo {
+		return ""
+	}
 
 	total, page := v.overlayContentRows(), v.overlayPageStep()
 	if total <= page {
-		return []string{pill}
+		return ""
 	}
 
 	first := min(max(v.overlayScroll, 0), total-page)
-	position := fmt.Sprintf("%d-%d/%d", first+1, first+page, total)
 
-	return []string{v.styles.dim.Render(position), pill}
+	return fmt.Sprintf("%d-%d/%d", first+1, first+page, total)
 }
 
-func (v *viewer) modeParts() []string {
-	var parts []string
+func (v *viewer) footerBounds() (int, int) {
+	switch {
+	case !v.borderless:
+		if v.width < minFrameWidth || v.height < minFrameHeight {
+			return 0, 0
+		}
 
-	if v.watching {
-		parts = append(parts, v.styles.pill.Render(" WATCH "))
+		return max(v.canvasCols()-2*footerPadding, 1), frameInset + footerPadding
+	case v.trashTarget != "":
+		return v.width, 0
+	default:
+		return 0, 0
 	}
-
-	if v.anchorPath() != "" {
-		parts = append(parts, v.styles.pill.Render(" CMP "))
-	}
-
-	return parts
 }
 
-func (v *viewer) galleryParts() []string {
-	var parts []string
-
-	if len(v.marked) > 0 {
-		parts = append(parts, v.styles.bright.Render(fmt.Sprintf("★%d", len(v.marked))))
+func (v *viewer) footerRow() int {
+	if width, _ := v.footerBounds(); width <= 0 {
+		return -1
 	}
 
-	if v.marked[v.currentPath()] {
-		parts = append(parts, v.styles.pill.Render(" SEL "))
+	if v.borderless {
+		return v.height - 1
 	}
 
-	if len(v.paths) > 1 {
-		position := fmt.Sprintf("%d/%d", v.index+1, len(v.paths))
-		parts = append(parts, v.styles.dim.Render(position))
-	}
-
-	return parts
+	return v.height - frameInset - 1
 }
 
-func (v *viewer) imageParts() []string {
-	if v.active == nil {
-		return nil
-	}
+func (v *viewer) footerLayout() footerLayout {
+	width, offsetX := v.footerBounds()
 
-	fitBadge := ""
-	if v.vp.FitMode == viewport.FitWidth || v.vp.FitMode == viewport.FitHeight {
-		fitBadge = v.vp.FitMode.String()
-	}
+	return renderFooterLayout(v.footerSpec(width, offsetX), v.styles)
+}
 
-	zoomStyle := v.styles.bright
-	if v.vp.IsFitContain() {
-		zoomStyle = v.styles.dim
-	}
-
-	return []string{
-		v.styles.muted.Render(v.transforms[v.currentPath()].Label()),
-		v.styles.bright.Render(v.frameLabel()),
-		v.styles.bright.Render(fitBadge),
-		v.styles.muted.Render(fmt.Sprintf("%d×%d", v.vp.ImageW, v.vp.ImageH)),
-		zoomStyle.Render(fmt.Sprintf("%d%%", v.vp.ZoomPercent())),
-	}
+func (v *viewer) footerHits() []footerHit {
+	return v.footerLayout().hits
 }

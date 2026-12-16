@@ -21,7 +21,7 @@ func (v *viewer) activeScope() keymap.Scope {
 		return keymap.ScopeHelp
 	case v.overlay == overlayInfo:
 		return keymap.ScopeInfo
-	case v.overlay == overlayPicker:
+	case v.overlay == overlayPicker || v.overlay == overlayMenu:
 		return keymap.ScopePicker
 	default:
 		return keymap.ScopeViewer
@@ -30,85 +30,28 @@ func (v *viewer) activeScope() keymap.Scope {
 
 func (v *viewer) handleKey(msg tea.KeyPressMsg) tea.Cmd {
 	res := v.matcher.Feed(v.activeScope(), msg)
-	if res.Text != "" && v.overlay == overlayPicker {
-		v.picker.insertText(res.Text)
+
+	var inserted tea.Cmd
+
+	if res.Text != "" {
+		switch v.overlay {
+		case overlayPicker:
+			v.picker.insertText(res.Text)
+			v.pickerHoverRow = -1
+		case overlayMenu:
+			inserted = v.insertMenuText(res.Text)
+		case overlayNone, overlayHelp, overlayInfo:
+		}
 	}
 
 	switch res.Kind {
 	case keymap.MatchAction:
-		return v.dispatch(res.Action)
+		return tea.Batch(inserted, v.dispatch(res.Action))
 	case keymap.MatchNone, keymap.MatchPending, keymap.MatchText:
-		return nil
+		return inserted
 	}
 
-	return nil
-}
-
-func (v *viewer) handleMouse(msg tea.MouseMsg) tea.Cmd {
-	if _, released := msg.(tea.MouseReleaseMsg); released {
-		v.dragging = false
-
-		return nil
-	}
-
-	if v.overlay != overlayNone || v.active == nil {
-		return nil
-	}
-
-	mouse := msg.Mouse()
-
-	switch msg.(type) {
-	case tea.MouseWheelMsg:
-		return v.handleWheel(mouse)
-	case tea.MouseClickMsg:
-		if mouse.Button == tea.MouseLeft && v.onCanvas(mouse) {
-			v.dragging = true
-			v.dragLastX, v.dragLastY = mouse.X, mouse.Y
-		}
-	case tea.MouseMotionMsg:
-		return v.handleDrag(mouse)
-	}
-
-	return nil
-}
-
-func (v *viewer) handleWheel(mouse tea.Mouse) tea.Cmd {
-	if !v.onCanvas(mouse) {
-		return nil
-	}
-
-	factor := v.zoomStep
-
-	//nolint:exhaustive // Other buttons do not zoom.
-	switch mouse.Button {
-	case tea.MouseWheelUp:
-	case tea.MouseWheelDown:
-		factor = 1.0 / v.zoomStep
-	default:
-		return nil
-	}
-
-	v.vp.ZoomBy(factor, mouse.X-v.canvasInset(), mouse.Y-v.canvasInset())
-
-	return v.emit(v.placeSequence())
-}
-
-func (v *viewer) handleDrag(mouse tea.Mouse) tea.Cmd {
-	dx, dy := mouse.X-v.dragLastX, mouse.Y-v.dragLastY
-	if !v.dragging || (dx == 0 && dy == 0) {
-		return nil
-	}
-
-	v.dragLastX, v.dragLastY = mouse.X, mouse.Y
-	v.vp.PanCells(float64(-dx), float64(-dy))
-
-	return v.emit(v.placeSequence())
-}
-
-func (v *viewer) onCanvas(mouse tea.Mouse) bool {
-	col, row := mouse.X-v.canvasInset(), mouse.Y-v.canvasInset()
-
-	return col >= 0 && row >= 0 && col < v.canvasCols() && row < v.canvasRows()
+	return inserted
 }
 
 func (v *viewer) toggleOverlay(target overlay) tea.Cmd {
@@ -124,6 +67,8 @@ func (v *viewer) openOverlay(target overlay) tea.Cmd {
 	v.overlay = target
 	v.dragging = false
 	v.overlayScroll = 0
+	v.hoverHit = footerHit{}
+	v.pickerHoverRow = -1
 	v.matcher.Reset()
 
 	if target.hidesImage() {
@@ -140,6 +85,8 @@ func (v *viewer) openOverlay(target overlay) tea.Cmd {
 func (v *viewer) closeOverlay() tea.Cmd {
 	v.overlay = overlayNone
 	v.overlayScroll = 0
+	v.hoverHit = footerHit{}
+	v.pickerHoverRow = -1
 	v.matcher.Reset()
 
 	return tea.Batch(v.schedulePaint(), v.scheduleFrame())

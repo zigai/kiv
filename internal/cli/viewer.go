@@ -193,6 +193,7 @@ func (o *rootOptions) selectImages(
 		Sort:            o.settings.sort,
 		Reverse:         o.reverse,
 	}
+	opts.Discover = discover
 
 	// A single image shows up while the rest of its directory is listed.
 	if len(args) == 1 && !cmd.Flags().Changed(flagIndex) {

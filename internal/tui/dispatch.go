@@ -317,7 +317,7 @@ func (v *viewer) dispatchMarking(action keymap.Action) tea.Cmd {
 	case keymap.ActionMarkAll:
 		v.markAll()
 	case keymap.ActionUnmarkAll:
-		clear(v.marked)
+		v.clearMarks()
 	case keymap.ActionInvertMarks:
 		v.invertMarks()
 	}
@@ -419,6 +419,12 @@ func (v *viewer) dispatchHelp(action keymap.Action) tea.Cmd {
 
 //nolint:exhaustive // dispatch routes only picker actions here.
 func (v *viewer) dispatchPicker(action keymap.Action) tea.Cmd {
+	if v.overlay == overlayMenu {
+		return v.dispatchMenu(action)
+	}
+
+	v.pickerHoverRow = -1
+
 	switch action {
 	case keymap.ActionPickerAccept:
 		return v.acceptPick()

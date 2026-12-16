@@ -140,7 +140,7 @@ func (v *viewer) stepFrame(delta int) tea.Cmd {
 
 	count := len(v.active.Frames)
 
-	return v.seekFrame((v.animFrame + delta + count) % count)
+	return v.seekFrame(((v.animFrame+delta)%count + count) % count)
 }
 
 func (v *viewer) seekLastFrame() tea.Cmd {

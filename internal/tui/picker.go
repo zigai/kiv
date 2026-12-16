@@ -2,6 +2,7 @@ package tui
 
 import (
 	"fmt"
+	"image"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -19,6 +20,14 @@ const (
 	pickerMaxRows   = 14
 	pickerMarkWidth = 3
 )
+
+type pickerCard struct {
+	lines    []string
+	rect     image.Rectangle
+	listTop  int
+	listRows int
+	start    int
+}
 
 //exhaustruct:optional
 type picker struct {
@@ -139,6 +148,10 @@ func pickerInnerWidth(cols int) int {
 }
 
 func (v *viewer) renderPickerLines(cols int, rows int) []string {
+	return v.centerBlock(v.pickerCard(cols, rows).lines, cols, rows)
+}
+
+func (v *viewer) pickerCard(cols int, rows int) pickerCard {
 	inner := pickerInnerWidth(cols)
 
 	cursor := v.styles.bright.Render("█")
@@ -153,10 +166,53 @@ func (v *viewer) renderPickerLines(cols int, rows int) []string {
 		content = append(content, v.styles.dim.Render(hint))
 	}
 
-	listRows := v.pickerListRows(rows, len(content))
+	headerRows := len(content)
+	listRows := v.pickerListRows(rows, headerRows)
 	content = append(content, v.renderMatches(listRows, inner)...)
+	card, rect := v.cardBox(content, maxLineWidth(content), cols, rows)
 
-	return v.renderCard(content, cols, rows)
+	return pickerCard{
+		lines:    card,
+		rect:     rect,
+		listTop:  rect.Min.Y + 1 + headerRows,
+		listRows: min(listRows, max(rect.Dy()-cardBorderRows-headerRows, 0)),
+		start:    v.pickerWindow(listRows),
+	}
+}
+
+func (v *viewer) pickerWindow(listRows int) int {
+	// Keep the cursor near the middle of the window.
+	lastStart := max(len(v.picker.matches)-listRows, 0)
+
+	return min(max(v.picker.cursor-listRows/2, 0), lastStart)
+}
+
+func (v *viewer) pickerRowAt(col int, row int) int {
+	return v.pickerCard(v.canvasCols(), v.canvasRows()).rowAt(col, row)
+}
+
+func (card pickerCard) rowAt(col int, row int) int {
+	insideX := col >= card.rect.Min.X+1 && col < card.rect.Max.X-1
+	insideY := row >= card.listTop && row < card.listTop+card.listRows
+
+	if !insideX || !insideY {
+		return -1
+	}
+
+	return row - card.listTop
+}
+
+func (v *viewer) pickerMatchAt(col int, row int) (int, bool) {
+	card := v.pickerCard(v.canvasCols(), v.canvasRows())
+
+	visible := card.rowAt(col, row)
+	if visible < 0 {
+		return 0, false
+	}
+
+	index := card.start + visible
+
+	return index, index < len(v.picker.matches)
 }
 
 func (v *viewer) renderMatches(listRows int, inner int) []string {
@@ -168,24 +224,26 @@ func (v *viewer) renderMatches(listRows int, inner int) []string {
 		return lines
 	}
 
-	// Keep the cursor near the middle of the window.
-	lastStart := max(len(v.picker.matches)-listRows, 0)
-	start := min(max(v.picker.cursor-listRows/2, 0), lastStart)
+	start := v.pickerWindow(listRows)
 	end := min(start+listRows, len(v.picker.matches))
 
 	for row, index := range v.picker.matches[start:end] {
-		style := v.styles.muted
-		if start+row == v.picker.cursor {
-			style = v.styles.pill
-		}
+		prefix, name := v.matchLabel(index, inner)
 
-		lines[row] = fitLine(style.Render(v.matchLabel(index, inner)), inner, style)
+		switch {
+		case start+row == v.picker.cursor:
+			lines[row] = fitLine(v.styles.pill.Render(prefix+name), inner, v.styles.pill)
+		case row == v.pickerHoverRow:
+			lines[row] = v.styles.bright.Render(prefix) + v.styles.hover.Render(name)
+		default:
+			lines[row] = v.styles.muted.Render(prefix + name)
+		}
 	}
 
 	return lines
 }
 
-func (v *viewer) matchLabel(index int, inner int) string {
+func (v *viewer) matchLabel(index int, inner int) (string, string) {
 	current, marked := " ", " "
 
 	if index == v.index {
@@ -199,7 +257,7 @@ func (v *viewer) matchLabel(index int, inner int) string {
 	position := fmt.Sprintf("[%d] ", index+1)
 	budget := inner - pickerMarkWidth - lipgloss.Width(position)
 
-	return current + marked + " " + position + truncateLeft(v.picker.names[index], budget)
+	return current + marked + " " + position, truncateLeft(v.picker.names[index], budget)
 }
 
 func (v *viewer) pickerHints(count int, width int) []string {

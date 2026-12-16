@@ -23,13 +23,15 @@ const (
 )
 
 type uiStyles struct {
-	base    lipgloss.Style
-	border  lipgloss.Style
-	bright  lipgloss.Style
-	muted   lipgloss.Style
-	dim     lipgloss.Style
-	pill    lipgloss.Style
-	helpKey lipgloss.Style
+	base      lipgloss.Style
+	border    lipgloss.Style
+	bright    lipgloss.Style
+	muted     lipgloss.Style
+	dim       lipgloss.Style
+	pill      lipgloss.Style
+	hover     lipgloss.Style
+	hoverPill lipgloss.Style
+	helpKey   lipgloss.Style
 }
 
 func buildStyles(theme config.ThemeConfig) uiStyles {
@@ -49,17 +51,21 @@ func buildStyles(theme config.ThemeConfig) uiStyles {
 		pillFG = lipgloss.Color(theme.BG)
 	}
 
+	pill := lipgloss.NewStyle().
+		Foreground(pillFG).
+		Background(lipgloss.Color(theme.Accent)).
+		Bold(true)
+
 	return uiStyles{
-		base:    base,
-		border:  base.Foreground(lipgloss.Color(theme.Border)),
-		bright:  base.Foreground(lipgloss.Color(theme.FG)),
-		muted:   base.Foreground(lipgloss.Color(theme.Muted)),
-		dim:     base.Foreground(lipgloss.Color(theme.Dim)),
-		helpKey: base.Foreground(lipgloss.Color(theme.FG)).Bold(true),
-		pill: lipgloss.NewStyle().
-			Foreground(pillFG).
-			Background(lipgloss.Color(theme.Accent)).
-			Bold(true),
+		base:      base,
+		border:    base.Foreground(lipgloss.Color(theme.Border)),
+		bright:    base.Foreground(lipgloss.Color(theme.FG)),
+		muted:     base.Foreground(lipgloss.Color(theme.Muted)),
+		dim:       base.Foreground(lipgloss.Color(theme.Dim)),
+		pill:      pill,
+		hover:     base.Foreground(lipgloss.Color(theme.FG)).Underline(true),
+		hoverPill: pill.Underline(true),
+		helpKey:   base.Foreground(lipgloss.Color(theme.FG)).Bold(true),
 	}
 }
 

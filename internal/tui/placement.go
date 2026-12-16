@@ -133,8 +133,8 @@ func (v *viewer) placeSequence() string {
 
 	strips := []viewport.Placement{p}
 
-	if v.overlay == overlayInfo {
-		_, cardRect := v.infoCard(v.canvasCols(), v.canvasRows())
+	if v.overlay == overlayInfo || v.overlay == overlayMenu {
+		cardRect := v.floatingCardRect(v.canvasCols(), v.canvasRows())
 		inset := v.canvasInset()
 		strips = splitPlacement(p, cardRect.Add(image.Pt(inset, inset)))
 	}

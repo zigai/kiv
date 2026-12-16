@@ -1282,6 +1282,15 @@ func TestWatchReloadsChangedFile(t *testing.T) {
 
 	s.handle(keyPress("W"))
 	requireMissing(t, s.footer(), "WATCH")
+
+	s.handle(keyPress("W"))
+	waitFooter("WATCH")
+
+	x, y := s.locate(t, "WATCH")
+	s.handle(tea.MouseClickMsg{Button: tea.MouseLeft, X: x, Y: y})
+	s.handle(tea.MouseReleaseMsg{Button: tea.MouseLeft, X: x, Y: y})
+	waitFooter("watch off")
+	requireMissing(t, s.footer(), "WATCH")
 }
 
 func TestFirstAndLastJumps(t *testing.T) {
@@ -2811,6 +2820,15 @@ func TestKeySequencesShowPendingChordAndCancel(t *testing.T) {
 		s.press("g", "g")
 		requireContains(t, s.footer(), "1/9")
 
+		// Clicking the pending pill cancels the chord.
+		s.press("G", "g")
+		s.click(t, tea.MouseLeft, "g …")
+		requireMissing(t, s.footer(), "…")
+		s.press("g")
+		requireContains(t, s.footer(), "g …", "9/9")
+		s.press("g")
+		requireContains(t, s.footer(), "1/9")
+
 		// Completing a chord that opens an overlay leaves nothing pending in it.
 		s.press("g", "?")
 		requireContains(t, s.footer(), "HELP")
@@ -3281,7 +3299,7 @@ func TestHelpOverlayListsEveryScopeFromTheKeymap(t *testing.T) {
 			"c Confirm pending action",
 			"c Copy image info & EXIF summary",
 			"ctrl+c Exit viewer",
-			"mouse pointer: wheel zooms at cursor",
+			"mouse: wheel zooms · drag pans",
 			"unbound (off)", "action names (off)", "scroll", "close",
 		)
 		requireContains(t, screen, "Zoom & Fit", "Panning", "Files & Clipboard", "Session")
@@ -3644,5 +3662,786 @@ func TestInfoOverlayActionsKeepTheCardOpen(t *testing.T) {
 		s.press("[")
 		requireContains(t, s.footer(), "INFO")
 		requireContains(t, s.screen(), "/photos/a.png")
+	})
+}
+
+// locate returns the screen cell where text first appears, searching from the
+// footer up.
+func (s *session) locate(t *testing.T, text string) (int, int) {
+	t.Helper()
+
+	lines := strings.Split(s.screen(), "\n")
+	for y, line := range slices.Backward(lines) {
+		if before, _, ok := strings.Cut(line, text); ok {
+			return lipgloss.Width(before), y
+		}
+	}
+
+	t.Fatalf("%q is not on screen:\n%s", text, s.screen())
+
+	return 0, 0
+}
+
+func (s *session) clickAt(button tea.MouseButton, x int, y int) {
+	s.step(tea.MouseClickMsg{Button: button, X: x, Y: y})
+	s.step(tea.MouseReleaseMsg{Button: button, X: x, Y: y})
+}
+
+func (s *session) click(t *testing.T, button tea.MouseButton, text string) {
+	t.Helper()
+
+	x, y := s.locate(t, text)
+	s.clickAt(button, x, y)
+}
+
+func (s *session) wheel(t *testing.T, button tea.MouseButton, text string) {
+	t.Helper()
+
+	x, y := s.locate(t, text)
+	s.step(tea.MouseWheelMsg{Button: button, X: x, Y: y})
+}
+
+func bigGalleryOptions(count int) tui.Options {
+	opts := galleryOptions(count)
+	dims := make(map[string][2]int, count)
+
+	for _, path := range opts.Paths {
+		dims[path] = [2]int{4000, 4000}
+	}
+
+	opts.Loader = stubLoader(dims)
+
+	return opts
+}
+
+func TestFooterClicksStepThroughGallery(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s := newBubbleSession(t, galleryOptions(5))
+		s.resize(100, 30)
+
+		s.click(t, tea.MouseLeft, "›")
+		requireContains(t, s.footer(), "img02.png", "2/5")
+
+		s.click(t, tea.MouseLeft, "›")
+		s.click(t, tea.MouseLeft, "‹")
+		requireContains(t, s.footer(), "2/5")
+
+		s.wheel(t, tea.MouseWheelDown, "2/5")
+		requireContains(t, s.footer(), "img03.png", "3/5")
+
+		s.wheel(t, tea.MouseWheelUp, "img03.png")
+		requireContains(t, s.footer(), "2/5")
+
+		// Right-clicking the position jumps back to the image shown before.
+		s.click(t, tea.MouseRight, "2/5")
+		requireContains(t, s.footer(), "3/5")
+
+		s.click(t, tea.MouseLeft, "?")
+		requireContains(t, s.footer(), "HELP")
+		s.click(t, tea.MouseLeft, "HELP")
+		requireMissing(t, s.footer(), "HELP")
+		requireContains(t, s.footer(), "3/5")
+	})
+}
+
+func TestFooterZoomClickTogglesAndDragScrubs(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s := newBubbleSession(t, bigGalleryOptions(2))
+		s.resize(102, 43) // 100x40 cells, 1000x800 pixels
+
+		s.click(t, tea.MouseLeft, "20%")
+		requireContains(t, s.footer(), "100%")
+
+		s.click(t, tea.MouseRight, "100%")
+		requireContains(t, s.footer(), "20%")
+
+		x, y := s.locate(t, "20%")
+		s.step(tea.MouseClickMsg{Button: tea.MouseLeft, X: x, Y: y})
+		s.step(tea.MouseMotionMsg{Button: tea.MouseLeft, X: x + 2, Y: y})
+		requireContains(t, s.footer(), "24%")
+
+		// Releasing after a scrub keeps the scrubbed zoom.
+		s.step(tea.MouseReleaseMsg{Button: tea.MouseLeft, X: x + 2, Y: y})
+		requireContains(t, s.footer(), "24%")
+	})
+}
+
+func TestCanvasDoubleClickTogglesNativeSize(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s := newBubbleSession(t, bigGalleryOptions(2))
+		s.resize(102, 43)
+
+		s.clickAt(tea.MouseLeft, 50, 20)
+		s.clickAt(tea.MouseLeft, 51, 20)
+		requireContains(t, s.footer(), "100%")
+
+		// Clicks too far apart in time are not a double click.
+		s.clickAt(tea.MouseLeft, 50, 20)
+		s.advance(time.Second)
+		s.clickAt(tea.MouseLeft, 50, 20)
+		requireContains(t, s.footer(), "100%")
+
+		// Neither is a click that follows a pan.
+		s.advance(time.Second)
+		s.step(tea.MouseClickMsg{Button: tea.MouseLeft, X: 50, Y: 20})
+		s.step(tea.MouseMotionMsg{Button: tea.MouseLeft, X: 45, Y: 20})
+		s.step(tea.MouseReleaseMsg{Button: tea.MouseLeft, X: 45, Y: 20})
+		s.clickAt(tea.MouseLeft, 45, 20)
+		requireContains(t, s.footer(), "100%")
+
+		s.clickAt(tea.MouseMiddle, 50, 20)
+		requireContains(t, s.footer(), "20%")
+	})
+}
+
+func TestCanvasSideButtonsAndHorizontalWheelStepImages(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s := newBubbleSession(t, galleryOptions(3))
+		s.resize(100, 30)
+
+		s.clickAt(tea.MouseForward, 50, 10)
+		requireContains(t, s.footer(), "2/3")
+		s.clickAt(tea.MouseBackward, 50, 10)
+		requireContains(t, s.footer(), "1/3")
+
+		s.step(tea.MouseWheelMsg{Button: tea.MouseWheelLeft, X: 50, Y: 10})
+		requireContains(t, s.footer(), "3/3")
+	})
+}
+
+func TestBreadcrumbFileOpensImageMenu(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s := newBubbleSession(t, galleryOptions(5))
+		s.resize(100, 30)
+
+		s.click(t, tea.MouseLeft, "img01.png")
+		requireContains(t, s.footer(), "JUMP")
+		requireContains(t, s.screen(), "Images (5)", "[3] img03.png")
+
+		s.click(t, tea.MouseLeft, "img01.png")
+		requireMissing(t, s.screen(), "Images (5)")
+
+		s.click(t, tea.MouseLeft, "img01.png")
+		s.click(t, tea.MouseRight, "[4] img04.png")
+		requireContains(t, s.screen(), "Images (5)", "★ [4] img04.png")
+
+		s.click(t, tea.MouseLeft, "[3] img03.png")
+		requireMissing(t, s.screen(), "Images (5)")
+		requireContains(t, s.footer(), "img03.png", "3/5")
+
+		// A click outside the card closes the menu without jumping.
+		s.click(t, tea.MouseLeft, "img03.png")
+		s.clickAt(tea.MouseLeft, 90, 2)
+		requireMissing(t, s.screen(), "Images (5)")
+		requireContains(t, s.footer(), "3/5")
+	})
+}
+
+func TestImageMenuSplitsPlacementAroundCard(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s := newBubbleSession(t, bigGalleryOptions(3))
+		s.resize(102, 43)
+
+		x, y := s.locate(t, "img01.png")
+		raw := s.step(tea.MouseClickMsg{Button: tea.MouseLeft, X: x, Y: y})
+		raw += s.step(tea.MouseReleaseMsg{Button: tea.MouseLeft, X: x, Y: y})
+		requireContains(t, raw, "a=p,i=1,p=1,", "a=p,i=1,p=2,")
+
+		raw = s.press("esc")
+		requireContains(t, raw, "a=p,i=1,p=1,", "a=d,d=i,i=1,p=2")
+	})
+}
+
+func browseOptions() (tui.Options, *[]string) {
+	opts := galleryOptions(2)
+	listings := map[string]media.DirectoryListing{
+		"/photos": {
+			Dir:    "/photos",
+			Parent: "/",
+			Subdirs: []media.DirectoryEntry{
+				{Name: "empty", Path: "/photos/empty"},
+				{Name: "trip", Path: "/photos/trip"},
+			},
+			Images: opts.Paths,
+		},
+		"/photos/trip": {
+			Dir:    "/photos/trip",
+			Parent: "/photos",
+			Images: []string{"/photos/trip/beach.png", "/photos/trip/dunes.png"},
+		},
+		"/photos/empty": {Dir: "/photos/empty", Parent: "/photos"},
+	}
+
+	var listed []string
+
+	opts.ListDir = func(
+		_ context.Context,
+		dir string,
+		_ media.DiscoverOptions,
+	) (media.DirectoryListing, error) {
+		listed = append(listed, dir)
+
+		listing, ok := listings[dir]
+		if !ok {
+			return media.DirectoryListing{}, fmt.Errorf("list %s: %w", dir, os.ErrNotExist)
+		}
+
+		return listing, nil
+	}
+
+	return opts, &listed
+}
+
+func TestBreadcrumbDirectoryBrowsesAndSwitchesGallery(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		opts, _ := browseOptions()
+		s := newBubbleSession(t, opts)
+		s.resize(100, 30)
+		s.press("s")
+
+		s.click(t, tea.MouseLeft, "photos/")
+		requireContains(t, s.footer(), "BROWSE")
+		requireContains(t, s.screen(), "open folder (2)", "trip/", "../")
+
+		s.click(t, tea.MouseLeft, "trip/")
+		requireContains(t, s.screen(), "/photos/trip/", "beach.png", "dunes.png")
+
+		s.click(t, tea.MouseLeft, "dunes.png")
+		requireMissing(t, s.footer(), "BROWSE")
+		requireContains(t, s.footer(), "dunes.png", "2/2", "★1")
+
+		s.press("s")
+
+		want := []string{"/photos/trip/dunes.png", "/photos/img01.png"}
+		if got := s.marked(); !slices.Equal(got, want) {
+			t.Fatalf("marked = %v, want %v", got, want)
+		}
+
+		// Right-clicking a folder switches to it at once.
+		s.click(t, tea.MouseLeft, "trip/")
+		s.click(t, tea.MouseLeft, "../")
+		s.click(t, tea.MouseRight, " trip/")
+		requireMissing(t, s.footer(), "BROWSE")
+		requireContains(t, s.footer(), "beach.png", "1/2", "★2")
+	})
+}
+
+func TestMenuKeysFilterAndStepUp(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		opts, _ := browseOptions()
+		opts.Paths = []string{"/photos/trip/beach.png", "/photos/trip/dunes.png"}
+		s := newBubbleSession(t, opts)
+		s.resize(100, 30)
+
+		s.click(t, tea.MouseLeft, "trip/")
+		requireContains(t, s.screen(), "/photos/trip/")
+
+		s.press("d", "u", "n")
+		requireContains(t, s.screen(), "dunes.png")
+		requireMissing(t, s.screen(), "•  beach.png")
+
+		s.press("backspace", "backspace", "backspace")
+		requireContains(t, s.screen(), "•  beach.png")
+
+		s.press("backspace")
+		requireContains(t, s.screen(), "open folder (2)", "trip/")
+		requireContains(t, s.footer(), "BROWSE")
+
+		s.press("down", "down", "enter")
+		requireContains(t, s.screen(), "/photos/trip/")
+
+		s.press("esc")
+		requireMissing(t, s.footer(), "BROWSE")
+		requireContains(t, s.footer(), "beach.png", "1/2")
+	})
+}
+
+func TestFolderWithoutImagesKeepsGallery(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		opts, _ := browseOptions()
+		s := newBubbleSession(t, opts)
+		s.resize(100, 30)
+
+		s.click(t, tea.MouseRight, "photos/")
+		requireContains(t, s.footer(), "copied directory")
+		s.advance(statusWait)
+
+		s.click(t, tea.MouseLeft, "photos/")
+		s.click(t, tea.MouseRight, " empty/")
+		requireContains(t, s.footer(), "no images in empty", "BROWSE")
+
+		s.press("esc")
+		requireMissing(t, s.footer(), "BROWSE")
+		requireContains(t, s.footer(), "1/2")
+	})
+}
+
+func TestUnlistableFolderShowsStatus(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		opts, listed := browseOptions()
+		opts.Paths = []string{"/gone/a.png", "/gone/b.png"}
+		s := newBubbleSession(t, opts)
+		s.resize(100, 30)
+
+		s.click(t, tea.MouseLeft, "gone/")
+		requireContains(t, s.footer(), "cannot open folder", "file does not exist")
+		requireMissing(t, s.footer(), "BROWSE")
+
+		if !slices.Equal(*listed, []string{"/gone"}) {
+			t.Fatalf("listed = %v", *listed)
+		}
+	})
+}
+
+func TestTrashPromptAnswersClicks(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		opts := galleryOptions(3)
+
+		var trashed []string
+
+		opts.Trasher = func(_ context.Context, path string) error {
+			trashed = append(trashed, path)
+
+			return nil
+		}
+		s := newBubbleSession(t, opts)
+		s.resize(100, 30)
+
+		s.press("d")
+		s.clickAt(tea.MouseLeft, 50, 10)
+		requireMissing(t, s.footer(), "[y/n]")
+
+		s.press("d")
+		s.click(t, tea.MouseLeft, "n]")
+		requireMissing(t, s.footer(), "[y/n]")
+
+		if len(trashed) != 0 {
+			t.Fatalf("declined trash removed %v", trashed)
+		}
+
+		s.press("d")
+		s.click(t, tea.MouseLeft, "y/")
+		requireContains(t, s.footer(), "trashed img01.png")
+
+		if !slices.Equal(trashed, opts.Paths[:1]) {
+			t.Fatalf("trashed = %v", trashed)
+		}
+	})
+}
+
+func TestPickerAndHelpRespondToClicks(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s := newBubbleSession(t, galleryOptions(4))
+		s.resize(100, 30)
+
+		s.press("/")
+		s.click(t, tea.MouseRight, "[2] img02.png")
+		requireContains(t, s.screen(), "★ [2] img02.png")
+
+		s.click(t, tea.MouseLeft, "[3] img03.png")
+		requireMissing(t, s.footer(), "JUMP")
+		requireContains(t, s.footer(), "3/4", "★1")
+
+		s.press("?")
+		s.click(t, tea.MouseLeft, "unbound (off)")
+		requireContains(t, s.screen(), "unbound (on)")
+
+		s.click(t, tea.MouseLeft, "close")
+		requireMissing(t, s.footer(), "HELP")
+	})
+}
+
+func TestFooterModePillsRespondToClicks(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		opts := galleryOptions(3)
+		opts.StartCompare = true
+		s := newBubbleSession(t, opts)
+		s.resize(100, 30)
+		requireContains(t, s.footer(), "CMP", "1/3")
+
+		s.click(t, tea.MouseLeft, "CMP")
+		requireContains(t, s.footer(), "CMP", "img02.png", "2/3")
+
+		s.click(t, tea.MouseLeft, "CMP")
+		requireContains(t, s.footer(), "img01.png", "1/3")
+
+		s.click(t, tea.MouseRight, "CMP")
+		requireContains(t, s.footer(), "anchor cleared")
+		requireMissing(t, s.footer(), "CMP")
+	})
+}
+
+func TestFooterMarkControlsRespondToClicks(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s := newBubbleSession(t, galleryOptions(4))
+		s.resize(100, 30)
+
+		s.press("s")
+		requireContains(t, s.footer(), "★1", "SEL")
+
+		s.click(t, tea.MouseLeft, "SEL")
+		requireMissing(t, s.footer(), "★", "SEL")
+
+		s.press("s")
+		s.click(t, tea.MouseLeft, "›")
+		s.click(t, tea.MouseLeft, "›")
+		s.press("s")
+		s.click(t, tea.MouseLeft, "›")
+		requireContains(t, s.footer(), "★2", "4/4")
+		requireMissing(t, s.footer(), "SEL")
+
+		s.click(t, tea.MouseLeft, "★2")
+		requireContains(t, s.footer(), "1/4", "SEL")
+
+		s.wheel(t, tea.MouseWheelDown, "★2")
+		requireContains(t, s.footer(), "3/4")
+
+		s.wheel(t, tea.MouseWheelUp, "★2")
+		requireContains(t, s.footer(), "1/4")
+
+		s.click(t, tea.MouseRight, "★2")
+		requireContains(t, s.footer(), "cleared marks")
+		requireMissing(t, s.footer(), "★", "SEL")
+
+		if got := s.marked(); len(got) != 0 {
+			t.Fatalf("marked = %v after clearing", got)
+		}
+	})
+}
+
+func TestFooterImageBadgesRespondToClicks(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		files := map[string][]byte{"square.png": pngData(t, 200, 200, color.White)}
+		s := newBubbleSession(t, bytesOptions(files, "square.png"))
+		s.resize(100, 30)
+
+		s.press("r")
+		s.click(t, tea.MouseLeft, "90°")
+		requireContains(t, s.footer(), "180°")
+
+		s.wheel(t, tea.MouseWheelUp, "180°")
+		requireContains(t, s.footer(), "90°")
+		s.wheel(t, tea.MouseWheelDown, "90°")
+		requireContains(t, s.footer(), "180°")
+
+		s.click(t, tea.MouseRight, "180°")
+		requireMissing(t, s.footer(), "°")
+
+		s.press("w")
+		s.click(t, tea.MouseLeft, "fit-w")
+		requireContains(t, s.footer(), "fit-h")
+		requireMissing(t, s.footer(), "fit-w")
+
+		s.click(t, tea.MouseRight, "fit-h")
+		requireMissing(t, s.footer(), "fit-")
+		requireContains(t, s.footer(), "200×200")
+
+		s.click(t, tea.MouseLeft, "200×200")
+		requireContains(t, s.footer(), "INFO")
+		requireContains(t, s.screen(), "Image Info")
+
+		s.click(t, tea.MouseLeft, "INFO")
+		requireMissing(t, s.footer(), "INFO")
+		requireMissing(t, s.screen(), "Image Info")
+
+		s.click(t, tea.MouseRight, "200×200")
+		requireContains(t, s.footer(), "copied info")
+		requireMissing(t, s.footer(), "INFO")
+	})
+}
+
+func TestFooterAnimationBadgeControlsPlayback(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		files := map[string][]byte{"anim.gif": gifData(t, 3)}
+		s := newBubbleSession(t, bytesOptions(files, "anim.gif"))
+		s.resize(80, 30)
+		requireContains(t, s.footer(), "▶ 1/3")
+
+		s.click(t, tea.MouseLeft, "▶ 1/3")
+		requireContains(t, s.footer(), "⏸ 1/3")
+		s.advance(3 * gifDelay)
+		requireContains(t, s.footer(), "⏸ 1/3")
+
+		s.wheel(t, tea.MouseWheelDown, "⏸ 1/3")
+		requireContains(t, s.footer(), "⏸ 2/3")
+		s.wheel(t, tea.MouseWheelUp, "⏸ 2/3")
+		requireContains(t, s.footer(), "⏸ 1/3")
+
+		// Dragging the badge scrubs frames and the release does not toggle playback.
+		x, y := s.locate(t, "⏸ 1/3")
+		s.step(tea.MouseClickMsg{Button: tea.MouseLeft, X: x, Y: y})
+		s.step(tea.MouseMotionMsg{Button: tea.MouseLeft, X: x + 2, Y: y})
+		s.step(tea.MouseReleaseMsg{Button: tea.MouseLeft, X: x + 2, Y: y})
+		requireContains(t, s.footer(), "⏸ 3/3")
+
+		s.click(t, tea.MouseRight, "⏸ 3/3")
+		requireContains(t, s.footer(), "▶ 1/3", "playing")
+		s.advance(gifDelay)
+		requireContains(t, s.footer(), "▶ 2/3")
+	})
+}
+
+func TestFooterOverlayPillsCloseTheirOverlay(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		opts, _ := browseOptions()
+		s := newBubbleSession(t, opts)
+		s.resize(100, 30)
+
+		s.press("/")
+		requireContains(t, s.footer(), "JUMP")
+		s.click(t, tea.MouseLeft, "JUMP")
+		requireMissing(t, s.footer(), "JUMP")
+		requireMissing(t, s.screen(), "type index")
+
+		s.click(t, tea.MouseLeft, "photos/")
+		requireContains(t, s.screen(), "open folder (2)")
+		s.click(t, tea.MouseLeft, "BROWSE")
+		requireMissing(t, s.footer(), "BROWSE")
+		requireMissing(t, s.screen(), "open folder (2)")
+
+		s.click(t, tea.MouseRight, "img01.png")
+		requireContains(t, s.footer(), "copied path")
+	})
+}
+
+func TestBreadcrumbEllipsisBrowsesHiddenParent(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		opts, listed := browseOptions()
+		opts.Paths = []string{"/photos/trip/beach.png", "/photos/trip/dunes.png"}
+		s := newBubbleSession(t, opts)
+		s.resize(40, 20)
+		requireContains(t, s.footer(), "…ip/beach.png")
+		requireMissing(t, s.footer(), "photos")
+
+		// The ellipsis stands for the folders left of the partly shown one.
+		s.click(t, tea.MouseLeft, "…")
+		requireContains(t, s.footer(), "BROWSE")
+		requireContains(t, s.screen(), "/photos/", "open folder (2)", "trip/")
+
+		s.press("esc")
+		s.click(t, tea.MouseLeft, "ip/")
+		requireContains(t, s.screen(), "/photos/trip/", "beach.png", "dunes.png")
+
+		if want := []string{"/photos", "/photos/trip"}; !slices.Equal(*listed, want) {
+			t.Fatalf("listed = %v, want %v", *listed, want)
+		}
+	})
+}
+
+func TestDirectoryMenuOpenFolderSwitchesGallery(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		opts, _ := browseOptions()
+		s := newBubbleSession(t, opts)
+		s.resize(100, 30)
+
+		s.click(t, tea.MouseLeft, "photos/")
+		s.click(t, tea.MouseLeft, "trip/")
+		requireContains(t, s.screen(), "/photos/trip/", "open folder (2)")
+
+		s.click(t, tea.MouseLeft, "open folder (2)")
+		requireMissing(t, s.footer(), "BROWSE")
+		requireContains(t, s.footer(), "trip/", "beach.png", "1/2")
+	})
+}
+
+func TestFloatingMenuRendersOverEveryBackend(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		opts := bytesOptions(
+			map[string][]byte{
+				"solid.png": pngData(t, 400, 300, color.RGBA{R: 200, G: 100, B: 50, A: 255}),
+			},
+			"solid.png",
+		)
+		opts.Protocol = kitty.ProtocolHalfblock
+		s := newBubbleSession(t, opts)
+		s.resize(80, 30)
+
+		raw := s.step(tea.MouseClickMsg{Button: tea.MouseLeft, X: 2, Y: 28})
+		raw += s.step(tea.MouseReleaseMsg{Button: tea.MouseLeft, X: 2, Y: 28})
+		requireContains(t, s.screen(), "Images (1)", "solid.png", "▀")
+		requireMissing(t, raw, "\x1b_G")
+
+		for line := range strings.SplitSeq(s.screen(), "\n") {
+			if width := lipgloss.Width(line); width != 80 {
+				t.Fatalf("halfblock menu line width = %d, want 80: %q", width, line)
+			}
+		}
+	})
+
+	synctest.Test(t, func(t *testing.T) {
+		opts := galleryOptions(2)
+		opts.Framing = kitty.FramingTmuxPassthrough
+		s := newBubbleSession(t, opts)
+		s.resize(80, 30)
+
+		s.click(t, tea.MouseLeft, "img01.png")
+		requireContains(t, s.screen(), "Images (2)")
+
+		cardRows := 0
+
+		for line := range strings.SplitSeq(s.model.View().Content, "\n") {
+			plain := ansiSequence.ReplaceAllString(line, "")
+			if width := lipgloss.Width(plain); width != 80 {
+				t.Fatalf("tmux menu line width = %d, want 80: %q", width, plain)
+			}
+
+			// The image fills every canvas row, so rows that carry the card keep
+			// its placeholders beside it.
+			if strings.Contains(plain, "] img0") {
+				cardRows++
+
+				requireContains(t, line, "\U0010EEEE")
+			}
+		}
+
+		if cardRows != 2 {
+			t.Fatalf("found %d menu rows, want 2", cardRows)
+		}
+	})
+}
+
+func TestOverlayWheelScrollsAndOutsideClickClosesInfo(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s := newBubbleSession(t, exifOptions(nil))
+		s.resize(80, 10)
+
+		s.press("i")
+		top := footerScroll(t, s)
+
+		s.step(tea.MouseWheelMsg{Button: tea.MouseWheelDown, X: 40, Y: 4})
+
+		if got := footerScroll(t, s); got.first != top.first+3 {
+			t.Fatalf("wheel down range = %+v, want three lines past %+v", got, top)
+		}
+
+		s.step(tea.MouseWheelMsg{Button: tea.MouseWheelUp, X: 40, Y: 4})
+
+		if got := footerScroll(t, s); got != top {
+			t.Fatalf("wheel up range = %+v, want %+v", got, top)
+		}
+
+		// A click on the card keeps it open; one beside it closes it.
+		s.clickAt(tea.MouseLeft, 40, 4)
+		requireContains(t, s.footer(), "INFO")
+
+		s.clickAt(tea.MouseLeft, 1, 1)
+		requireMissing(t, s.footer(), "INFO")
+		requireMissing(t, s.screen(), "Image Info")
+	})
+
+	synctest.Test(t, func(t *testing.T) {
+		s := newBubbleSession(t, galleryOptions(2))
+		s.resize(100, 20)
+
+		s.press("?")
+		top := footerScroll(t, s)
+
+		s.step(tea.MouseWheelMsg{Button: tea.MouseWheelDown, X: 50, Y: 8})
+
+		if got := footerScroll(t, s); got.first != top.first+3 {
+			t.Fatalf("wheel down range = %+v, want three lines past %+v", got, top)
+		}
+
+		s.wheel(t, tea.MouseWheelUp, fmt.Sprintf("%d-%d/%d", top.first+3, top.last+3, top.total))
+
+		if got := footerScroll(t, s); got != top {
+			t.Fatalf("wheel up range = %+v, want %+v", got, top)
+		}
+	})
+}
+
+func TestBorderlessTrashPromptAnswersClicks(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		opts := galleryOptions(3)
+		opts.StartBorderless = true
+
+		var trashed []string
+
+		opts.Trasher = func(_ context.Context, path string) error {
+			trashed = append(trashed, path)
+
+			return nil
+		}
+		s := newBubbleSession(t, opts)
+		s.resize(100, 30)
+
+		prompt := func() string {
+			lines := strings.Split(s.screen(), "\n")
+
+			return lines[len(lines)-1]
+		}
+
+		s.press("d")
+		requireContains(t, prompt(), "trash img01.png?", "[y/n]")
+
+		s.clickAt(tea.MouseLeft, 50, 10)
+		requireMissing(t, s.screen(), "[y/n]")
+
+		s.press("d")
+		s.click(t, tea.MouseLeft, "y/")
+		requireMissing(t, s.screen(), "[y/n]")
+
+		if !slices.Equal(trashed, opts.Paths[:1]) {
+			t.Fatalf("trashed = %v, want %v", trashed, opts.Paths[:1])
+		}
+	})
+}
+
+// blockingTrasher holds every trash request until release is closed.
+func blockingTrasher(opts *tui.Options) chan struct{} {
+	release := make(chan struct{})
+	opts.Trasher = func(ctx context.Context, _ string) error {
+		select {
+		case <-release:
+			return nil
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+
+	return release
+}
+
+func TestTrashFinishingAfterDirectorySwitchForgetsMark(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		opts, _ := browseOptions()
+		release := blockingTrasher(&opts)
+		s := newBubbleSession(t, opts)
+		s.resize(100, 30)
+
+		s.press("s", "d", "y")
+		s.click(t, tea.MouseLeft, "photos/")
+		s.click(t, tea.MouseRight, " trip/")
+		requireContains(t, s.footer(), "beach.png", "★1")
+
+		close(release)
+		s.settle()
+		requireContains(t, s.footer(), "trashed img01.png")
+		requireMissing(t, s.footer(), "★")
+
+		if got := s.marked(); len(got) != 0 {
+			t.Fatalf("marked = %v, want the trashed image forgotten", got)
+		}
+	})
+}
+
+func TestTrashFinishingWhileBrowsingDropsTheEntry(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		opts, _ := browseOptions()
+		release := blockingTrasher(&opts)
+		s := newBubbleSession(t, opts)
+		s.resize(100, 30)
+
+		s.press("d", "y")
+		s.click(t, tea.MouseLeft, "photos/")
+		requireContains(t, s.screen(), "open folder (2)", "  img01.png")
+
+		close(release)
+		s.settle()
+		requireContains(t, s.footer(), "trashed img01.png", "BROWSE")
+		s.advance(statusWait)
+		requireContains(t, s.footer(), "img02.png")
+		requireContains(t, s.screen(), "open folder (1)")
+		requireMissing(t, s.screen(), "img01.png")
 	})
 }

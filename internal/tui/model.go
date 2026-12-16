@@ -37,6 +37,7 @@ const (
 	overlayHelp
 	overlayInfo
 	overlayPicker
+	overlayMenu
 )
 
 // Options configures the Bubble Tea viewer session.
@@ -73,6 +74,11 @@ type Options struct {
 	Trasher            func(context.Context, string) error
 	ResizePopup        func(ctx context.Context, imgW int, imgH int, borderless bool)
 	Watcher            *sys.Watcher // created on demand when nil; a given watcher is not closed
+
+	// Discover orders the images of a directory opened from the footer, and
+	// ListDir lists one; media.ListDirectory is used when it is nil.
+	Discover media.DiscoverOptions
+	ListDir  func(context.Context, string, media.DiscoverOptions) (media.DirectoryListing, error)
 
 	// Width and Height are the terminal size in cells. When both are set, the
 	// session starts without waiting for the first tea.WindowSizeMsg.
@@ -146,6 +152,7 @@ type viewer struct {
 	anchorIndex int
 	anchorSet   bool
 	marked      map[string]bool
+	markedOrder []string
 	transforms  map[string]media.Transform
 	bg          media.Background
 
@@ -178,6 +185,8 @@ type viewer struct {
 	clipboardCopy func(context.Context, []byte) error
 	trasher       func(context.Context, string) error
 	resizePopup   func(context.Context, int, int, bool)
+	listDir       func(context.Context, string, media.DiscoverOptions) (media.DirectoryListing, error)
+	discover      media.DiscoverOptions
 	resizeCancel  context.CancelFunc
 	writeRaw      func(string)
 	quitFast      func()
@@ -244,6 +253,16 @@ type viewer struct {
 	dragging            bool
 	dragLastX           int
 	dragLastY           int
+	menu                anchoredMenu
+	hoverHit            footerHit
+	scrubKind           footerHitKind
+	scrubLastX          int
+	scrubMoved          bool
+	scrubAnchorX        int
+	lastCanvasClickAt   time.Time
+	lastCanvasClickX    int
+	lastCanvasClickY    int
+	pickerHoverRow      int
 	statusText          string
 	statusSeq           int
 }
@@ -317,6 +336,8 @@ func NewModel(ctx context.Context, opts Options) Model {
 		clipboardCopy:    opts.ClipboardCopy,
 		trasher:          opts.Trasher,
 		resizePopup:      opts.ResizePopup,
+		listDir:          opts.ListDir,
+		discover:         opts.Discover,
 		writeRaw:         opts.WriteRaw,
 		altReported:      opts.WriteRaw != nil,
 		quitFast:         opts.QuitFast,
@@ -331,12 +352,13 @@ func NewModel(ctx context.Context, opts Options) Model {
 			maxUploadBytes:     opts.MaxUploadBytes,
 			shared:             &sharedPixels{paths: make(map[string]struct{})},
 		},
-		encodes:   make(map[encodeTarget]struct{}),
-		uploads:   make(map[uploadKey]*gpuUpload),
-		watcher:   opts.Watcher,
-		keys:      keys,
-		matcher:   keymap.NewMatcher(keys),
-		prevIndex: -1,
+		encodes:        make(map[encodeTarget]struct{}),
+		uploads:        make(map[uploadKey]*gpuUpload),
+		watcher:        opts.Watcher,
+		keys:           keys,
+		matcher:        keymap.NewMatcher(keys),
+		prevIndex:      -1,
+		pickerHoverRow: -1,
 	}
 	v.applyDefaults()
 
@@ -383,21 +405,33 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 func (m Model) View() tea.View {
 	view := tea.NewView(m.viewer.render())
 	view.AltScreen = true
-	view.MouseMode = tea.MouseModeCellMotion
+	view.MouseMode = tea.MouseModeAllMotion
 
 	return view
 }
 
-// MarkedPaths returns the marked images in gallery order.
+// MarkedPaths returns the marked images of the gallery in gallery order,
+// followed by those marked in other directories in the order they were marked.
 func (m Model) MarkedPaths() []string {
-	if m.viewer.suppressOutput {
+	v := m.viewer
+	if v.suppressOutput {
 		return nil
 	}
 
 	var marked []string
 
-	for _, path := range m.viewer.paths {
-		if m.viewer.marked[path] {
+	listed := make(map[string]bool, len(v.paths))
+
+	for _, path := range v.paths {
+		listed[path] = true
+
+		if v.marked[path] {
+			marked = append(marked, path)
+		}
+	}
+
+	for _, path := range v.markedOrder {
+		if v.marked[path] && !listed[path] {
 			marked = append(marked, path)
 		}
 	}
@@ -465,6 +499,10 @@ func (v *viewer) applyDefaults() {
 
 	if v.trasher == nil {
 		v.trasher = sys.TrashFile
+	}
+
+	if v.listDir == nil {
+		v.listDir = media.ListDirectory
 	}
 }
 

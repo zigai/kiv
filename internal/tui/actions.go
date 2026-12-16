@@ -20,7 +20,7 @@ func (v *viewer) stepImage(delta int) tea.Cmd {
 		return nil
 	}
 
-	return v.jumpTo((v.index + delta + count) % count)
+	return v.jumpTo(((v.index+delta)%count + count) % count)
 }
 
 func (v *viewer) jumpTo(index int) tea.Cmd {
@@ -197,33 +197,33 @@ func (v *viewer) toggleMark() tea.Cmd {
 }
 
 func (v *viewer) toggleMarkOf(path string) {
-	switch {
-	case path == "":
-	case v.marked[path]:
-		delete(v.marked, path)
-	default:
-		v.marked[path] = true
-	}
+	v.setMarked(path, !v.marked[path])
 }
 
 func (v *viewer) setMark(on bool) {
-	path := v.currentPath()
-	if path == "" {
-		return
-	}
+	v.setMarked(v.currentPath(), on)
+}
 
-	if on {
+func (v *viewer) setMarked(path string, on bool) {
+	switch {
+	case path == "" || v.marked[path] == on:
+	case on:
 		v.marked[path] = true
-
-		return
+		v.markedOrder = append(v.markedOrder, path)
+	default:
+		delete(v.marked, path)
+		v.markedOrder = slices.DeleteFunc(v.markedOrder, func(p string) bool { return p == path })
 	}
+}
 
-	delete(v.marked, path)
+func (v *viewer) clearMarks() {
+	clear(v.marked)
+	v.markedOrder = nil
 }
 
 func (v *viewer) markAll() {
 	for _, path := range v.paths {
-		v.marked[path] = true
+		v.setMarked(path, true)
 	}
 }
 
@@ -382,45 +382,61 @@ func (v *viewer) handleTrashResult(msg trashResultMsg) tea.Cmd {
 		return v.setStatus("trash failed: " + msg.err.Error())
 	}
 
+	// The gallery may have moved to another directory while the trash ran.
 	index := slices.Index(v.paths, msg.path)
-	if index < 0 {
-		return nil
+	if index >= 0 {
+		v.removeFromGallery(index)
 	}
-
-	removed := v.forget(index)
 
 	if len(v.paths) == 0 {
 		return v.quit()
 	}
 
-	cmds := []tea.Cmd{removed, v.setStatus("trashed " + filepath.Base(msg.path))}
+	cmds := []tea.Cmd{v.forgetFile(msg.path), v.setStatus("trashed " + filepath.Base(msg.path))}
+
+	if v.overlay == overlayMenu {
+		before := v.menu.lastRect
+		if v.menu.removeImage(msg.path) {
+			cmds = append(cmds, v.menuChanged(before))
+		}
+	}
+
+	if index < 0 {
+		return tea.Batch(cmds...)
+	}
+
+	current := index == v.index
+
+	switch {
+	case current:
+		v.index = min(v.index, len(v.paths)-1)
+	case index < v.index:
+		v.index--
+	}
 
 	if v.overlay == overlayPicker {
 		v.picker.refresh(v.paths)
 	}
 
-	if index == v.index {
-		v.index = min(v.index, len(v.paths)-1)
-
-		return tea.Batch(append(cmds, v.showCurrent(nil))...)
-	}
-
-	if index < v.index {
-		v.index--
+	if current {
+		cmds = append(cmds, v.showCurrent(nil))
 	}
 
 	return tea.Batch(cmds...)
 }
 
-func (v *viewer) forget(index int) tea.Cmd {
-	path := v.paths[index]
-	v.paths = slices.Delete(v.paths, index, index+1)
-
-	delete(v.marked, path)
+func (v *viewer) forgetFile(path string) tea.Cmd {
+	v.setMarked(path, false)
 	delete(v.preloaded, path)
 	delete(v.decoded, path)
 	delete(v.inFlight, path)
 	delete(v.transforms, path)
+
+	return v.deleteUploads(path)
+}
+
+func (v *viewer) removeFromGallery(index int) {
+	v.paths = slices.Delete(v.paths, index, index+1)
 
 	switch {
 	case index == v.prevIndex:
@@ -441,6 +457,4 @@ func (v *viewer) forget(index int) tea.Cmd {
 		v.anchorSet = false
 		v.anchorIndex = -1
 	}
-
-	return v.deleteUploads(path)
 }
