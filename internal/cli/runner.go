@@ -20,13 +20,13 @@ import (
 )
 
 const (
-	// Alternate screen, hidden cursor, SGR mouse reports with button motion,
+	// Alternate screen, hidden cursor, SGR mouse reports with any-event motion,
 	// bracketed paste, grapheme cluster widths, modifyOtherKeys, and Kitty key
 	// disambiguation. Keyboard modes belong to the screen they were set on, so
 	// they follow the switch.
-	enterSequence = "\x1b[?1049h\x1b[?25l\x1b[?1002h\x1b[?1006h\x1b[?2004h\x1b[?2027h" +
+	enterSequence = "\x1b[?1049h\x1b[?25l\x1b[?1003h\x1b[?1006h\x1b[?2004h\x1b[?2027h" +
 		"\x1b[>4;2m\x1b[>1u"
-	exitSequence = "\x1b[>4m\x1b[<1u\x1b[?2027l\x1b[?2004l\x1b[?1006l\x1b[?1002l\x1b[?25h" +
+	exitSequence = "\x1b[>4m\x1b[<1u\x1b[?2027l\x1b[?2004l\x1b[?1006l\x1b[?1003l\x1b[?25h" +
 		"\x1b[?1049l"
 
 	// Autowrap stays off while a frame is drawn, so that the bottom right cell

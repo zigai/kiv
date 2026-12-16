@@ -162,6 +162,10 @@ func TestMouseReports(t *testing.T) {
 		return tea.Mouse{X: 9, Y: 4, Button: button, Mod: 0}
 	}
 
+	near := func(button tea.MouseButton) tea.Mouse {
+		return tea.Mouse{X: 4, Y: 5, Button: button, Mod: 0}
+	}
+
 	for input, want := range map[string]tea.Msg{
 		"\x1b[<0;10;5M":  tea.MouseClickMsg(at(tea.MouseLeft)),
 		"\x1b[<2;10;5M":  tea.MouseClickMsg(at(tea.MouseRight)),
@@ -175,6 +179,16 @@ func TestMouseReports(t *testing.T) {
 		"\x1b[<16;10;5M": tea.MouseClickMsg(tea.Mouse{
 			X: 9, Y: 4, Button: tea.MouseLeft, Mod: tea.ModCtrl,
 		}),
+		"\x1b[<35;12;23M": tea.MouseMotionMsg(tea.Mouse{
+			X: 11, Y: 22, Button: tea.MouseNone, Mod: 0,
+		}),
+		"\x1b[<1;5;6M":   tea.MouseClickMsg(near(tea.MouseMiddle)),
+		"\x1b[<2;5;6M":   tea.MouseClickMsg(near(tea.MouseRight)),
+		"\x1b[<2;5;6m":   tea.MouseReleaseMsg(near(tea.MouseRight)),
+		"\x1b[<66;5;6M":  tea.MouseWheelMsg(near(tea.MouseWheelLeft)),
+		"\x1b[<67;5;6M":  tea.MouseWheelMsg(near(tea.MouseWheelRight)),
+		"\x1b[<128;5;6M": tea.MouseClickMsg(near(tea.MouseBackward)),
+		"\x1b[<129;5;6M": tea.MouseClickMsg(near(tea.MouseForward)),
 	} {
 		msgs := parseAll(t, input)
 		if len(msgs) != 1 || !reflect.DeepEqual(msgs[0], want) {
