@@ -40,6 +40,22 @@ type DiscoverOptions struct {
 	Reverse         bool
 }
 
+// DirectoryEntry describes a subdirectory within a listed directory.
+type DirectoryEntry struct {
+	Name   string
+	Path   string
+	Hidden bool
+}
+
+// DirectoryListing holds the subdirectories and supported images of one
+// directory. Parent is empty at the filesystem root.
+type DirectoryListing struct {
+	Dir     string
+	Parent  string
+	Subdirs []DirectoryEntry
+	Images  []string
+}
+
 type fileStat struct {
 	modTime time.Time
 	size    int64
@@ -147,6 +163,52 @@ func DiscoverSiblings(
 	}
 
 	return []string{absPath}, 0, nil
+}
+
+// ListDirectory lists the direct subdirectories of dir in natural name order
+// and its supported images ordered by opts. It never recurses, so
+// opts.Recursive is ignored. Symlinks are classified by their targets, and
+// broken ones are skipped.
+func ListDirectory(
+	ctx context.Context,
+	dir string,
+	opts DiscoverOptions,
+) (DirectoryListing, error) {
+	if err := ctx.Err(); err != nil {
+		return DirectoryListing{}, fmt.Errorf("list directory %q: %w", dir, err)
+	}
+
+	abs, err := filepath.Abs(dir)
+	if err != nil {
+		return DirectoryListing{}, fmt.Errorf("list directory %q: %w", dir, err)
+	}
+
+	abs = filepath.Clean(abs)
+
+	subdirs, imgs, err := readDirectory(abs)
+	if err != nil {
+		return DirectoryListing{}, fmt.Errorf("list directory %q: %w", dir, err)
+	}
+
+	if err := ctx.Err(); err != nil {
+		return DirectoryListing{}, fmt.Errorf("list directory %q: %w", dir, err)
+	}
+
+	slices.SortFunc(
+		subdirs,
+		func(a, b DirectoryEntry) int { return NaturalCompare(a.Name, b.Name) },
+	)
+
+	if err := orderPaths(ctx, imgs, opts); err != nil {
+		return DirectoryListing{}, fmt.Errorf("list directory %q: %w", dir, err)
+	}
+
+	parent := filepath.Dir(abs)
+	if parent == abs {
+		parent = ""
+	}
+
+	return DirectoryListing{Dir: abs, Parent: parent, Subdirs: subdirs, Images: imgs}, nil
 }
 
 // NaturalCompare compares strings treating embedded unsigned integers
@@ -302,6 +364,57 @@ func listImages(ctx context.Context, dir string, opts DiscoverOptions) ([]string
 	}
 
 	return imgs, nil
+}
+
+func readDirectory(dir string) ([]DirectoryEntry, []string, error) {
+	f, err := os.Open(dir)
+	if err != nil {
+		return nil, nil, fmt.Errorf("open: %w", err)
+	}
+	defer func() { _ = f.Close() }()
+
+	entries, err := f.ReadDir(-1)
+	if err != nil {
+		return nil, nil, fmt.Errorf("read: %w", err)
+	}
+
+	var (
+		subdirs []DirectoryEntry
+		imgs    []string
+	)
+
+	for _, entry := range entries {
+		name := entry.Name()
+		path := filepath.Join(dir, name)
+
+		isDir, isFile := entryKind(entry, path)
+
+		switch {
+		case isDir:
+			subdirs = append(subdirs, DirectoryEntry{
+				Name:   name,
+				Path:   path,
+				Hidden: strings.HasPrefix(name, "."),
+			})
+		case isFile && IsSupportedExtension(name):
+			imgs = append(imgs, path)
+		}
+	}
+
+	return subdirs, imgs, nil
+}
+
+func entryKind(entry fs.DirEntry, path string) (bool, bool) {
+	if entry.Type()&fs.ModeSymlink == 0 {
+		return entry.IsDir(), entry.Type().IsRegular()
+	}
+
+	info, err := os.Stat(path)
+	if err != nil {
+		return false, false
+	}
+
+	return info.IsDir(), info.Mode().IsRegular()
 }
 
 func walkImages(ctx context.Context, dir string) ([]string, error) {

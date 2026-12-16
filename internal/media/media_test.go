@@ -1251,3 +1251,170 @@ func TestLoadLazyFilePNGDoesNotReadPixelData(t *testing.T) {
 		t.Errorf("size = %dx%d, want 4x4", img.Width, img.Height)
 	}
 }
+
+func mkdirs(t *testing.T, paths ...string) {
+	t.Helper()
+
+	for _, path := range paths {
+		if err := os.MkdirAll(path, 0o700); err != nil {
+			t.Fatalf("create directory: %v", err)
+		}
+	}
+}
+
+func TestListDirectorySubdirectories(t *testing.T) {
+	dir := t.TempDir()
+	outside := t.TempDir()
+	mkdirs(t,
+		filepath.Join(dir, "dir10"),
+		filepath.Join(dir, "dir2"),
+		filepath.Join(dir, ".hidden"),
+		filepath.Join(dir, "Album"),
+		filepath.Join(outside, "target"),
+	)
+	writeSized(t, filepath.Join(dir, "dir2.png"), 1, time.Now())
+	writeSized(t, filepath.Join(outside, "pic.png"), 1, time.Now())
+
+	for link, target := range map[string]string{
+		"linked":     filepath.Join(outside, "target"),
+		"broken":     filepath.Join(outside, "missing"),
+		"broken.png": filepath.Join(outside, "missing.png"),
+		"alias.png":  filepath.Join(outside, "pic.png"),
+	} {
+		if err := os.Symlink(target, filepath.Join(dir, link)); err != nil {
+			t.Fatalf("symlink: %v", err)
+		}
+	}
+
+	listing, err := media.ListDirectory(t.Context(), dir, media.DiscoverOptions{})
+	if err != nil {
+		t.Fatalf("list directory: %v", err)
+	}
+
+	want := []media.DirectoryEntry{
+		{Name: ".hidden", Path: filepath.Join(dir, ".hidden"), Hidden: true},
+		{Name: "Album", Path: filepath.Join(dir, "Album"), Hidden: false},
+		{Name: "dir2", Path: filepath.Join(dir, "dir2"), Hidden: false},
+		{Name: "dir10", Path: filepath.Join(dir, "dir10"), Hidden: false},
+		{Name: "linked", Path: filepath.Join(dir, "linked"), Hidden: false},
+	}
+	if !slices.Equal(listing.Subdirs, want) {
+		t.Errorf("subdirs = %+v, want %+v", listing.Subdirs, want)
+	}
+
+	if got := relativePaths(t, dir, listing.Images); !slices.Equal(
+		got,
+		[]string{"alias.png", "dir2.png"},
+	) {
+		t.Errorf("images = %v, want alias.png and dir2.png", got)
+	}
+}
+
+func TestListDirectoryImagesFollowOptionsWithoutRecursing(t *testing.T) {
+	dir := t.TempDir()
+	base := time.Date(2024, 5, 1, 12, 0, 0, 0, time.UTC)
+	writeSized(t, filepath.Join(dir, "a1.png"), 10, base)
+	writeSized(t, filepath.Join(dir, "a2.jpg"), 30, base.Add(time.Hour))
+	writeSized(t, filepath.Join(dir, "a10.png"), 40, base.Add(2*time.Hour))
+	writeSized(t, filepath.Join(dir, "b.png"), 20, base.Add(3*time.Hour))
+	writeSized(t, filepath.Join(dir, "notes.txt"), 50, base)
+	writeSized(t, filepath.Join(dir, "sub", "c.png"), 60, base)
+	mkdirs(t, filepath.Join(dir, "folder.png"))
+
+	tests := map[string]struct {
+		opts media.DiscoverOptions
+		want []string
+	}{
+		"name": {media.DiscoverOptions{}, []string{"a1.png", "a2.jpg", "a10.png", "b.png"}},
+		"name reverse": {
+			media.DiscoverOptions{Reverse: true},
+			[]string{"b.png", "a10.png", "a2.jpg", "a1.png"},
+		},
+		"mtime": {
+			media.DiscoverOptions{Sort: media.SortMtime},
+			[]string{"b.png", "a10.png", "a2.jpg", "a1.png"},
+		},
+		"mtime reverse": {
+			media.DiscoverOptions{Sort: media.SortMtime, Reverse: true},
+			[]string{"a1.png", "a2.jpg", "a10.png", "b.png"},
+		},
+		"recursive is ignored": {
+			media.DiscoverOptions{Recursive: true},
+			[]string{"a1.png", "a2.jpg", "a10.png", "b.png"},
+		},
+	}
+
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			listing, err := media.ListDirectory(t.Context(), dir, tt.opts)
+			if err != nil {
+				t.Fatalf("list directory: %v", err)
+			}
+
+			if got := relativePaths(t, dir, listing.Images); !slices.Equal(got, tt.want) {
+				t.Fatalf("images = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestListDirectoryResolvesDirAndParent(t *testing.T) {
+	dir := t.TempDir()
+	nested := filepath.Join(dir, "a", "b")
+	mkdirs(t, nested)
+
+	listing, err := media.ListDirectory(
+		t.Context(),
+		filepath.Join(dir, "a", "b", "..", "b")+string(filepath.Separator),
+		media.DiscoverOptions{},
+	)
+	if err != nil {
+		t.Fatalf("list nested directory: %v", err)
+	}
+
+	if listing.Dir != nested || listing.Parent != filepath.Join(dir, "a") {
+		t.Errorf("dir, parent = %q, %q, want %q, %q",
+			listing.Dir, listing.Parent, nested, filepath.Join(dir, "a"))
+	}
+
+	t.Chdir(filepath.Join(dir, "a"))
+
+	listing, err = media.ListDirectory(t.Context(), "b", media.DiscoverOptions{})
+	if err != nil || listing.Dir != nested {
+		t.Errorf("relative listing dir = %q, %v, want %q", listing.Dir, err, nested)
+	}
+
+	root, err := media.ListDirectory(t.Context(), "/", media.DiscoverOptions{})
+	if err != nil {
+		t.Fatalf("list root: %v", err)
+	}
+
+	if root.Dir != "/" || root.Parent != "" {
+		t.Errorf("root dir, parent = %q, %q, want \"/\", \"\"", root.Dir, root.Parent)
+	}
+}
+
+func TestListDirectoryErrors(t *testing.T) {
+	dir := t.TempDir()
+	file := filepath.Join(dir, "a.png")
+	writePNG(t, file, 2, 2)
+
+	for name, path := range map[string]string{
+		"missing": filepath.Join(dir, "missing"),
+		"file":    file,
+	} {
+		if _, err := media.ListDirectory(t.Context(), path, media.DiscoverOptions{}); err == nil {
+			t.Errorf("%s: ListDirectory succeeded, want an error", name)
+		}
+	}
+
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+
+	if _, err := media.ListDirectory(ctx, dir, media.DiscoverOptions{}); !errors.Is(
+		err,
+		context.Canceled,
+	) {
+		t.Errorf("canceled ListDirectory error = %v, want context.Canceled", err)
+	}
+}
