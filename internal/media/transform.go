@@ -475,7 +475,8 @@ func (img *Image) renderFrame(frame image.Image, tr Transform, bg Background) im
 }
 
 func (img *Image) encodeFrame(idx int, rendered image.Image, cacheable bool) ([]byte, error) {
-	if !cacheable {
+	// Streaming animations avoid keeping every rendered PNG in memory.
+	if !cacheable || (img.decodeAnimFrame != nil && img.Frames[img.wrapFrame(idx)].Image == nil) {
 		return encodePNG(rendered, png.BestSpeed)
 	}
 

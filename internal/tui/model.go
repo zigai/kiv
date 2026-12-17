@@ -457,6 +457,7 @@ func (m Model) Close() {
 	m.viewer.cancel()
 	m.viewer.closeWatcher()
 	m.viewer.encoder.shared.close()
+	m.viewer.closeDecodedImages()
 }
 
 func compileKeys(cfg *config.KeysConfig) *keymap.Keymap {

@@ -271,7 +271,11 @@ func (v *viewer) reload() tea.Cmd {
 		syncVP = &current
 	}
 
-	delete(v.decoded, path)
+	if entry, ok := v.decoded[path]; ok {
+		delete(v.decoded, path)
+		v.closeImageIfIdle(entry.img)
+	}
+
 	delete(v.inFlight, path)
 
 	remove := v.deleteUploads(path)
@@ -343,6 +347,10 @@ func (v *viewer) prefetchAdjacent() tea.Cmd {
 }
 
 func (v *viewer) storeDecoded(path string, img *media.Image) {
+	if prev, ok := v.decoded[path]; ok && prev.img != img {
+		v.closeImageIfIdle(prev.img)
+	}
+
 	v.decoded[path] = &decodedEntry{img: img, lastUse: 0}
 	v.touchDecoded(path)
 
@@ -361,7 +369,44 @@ func (v *viewer) storeDecoded(path string, img *media.Image) {
 			return
 		}
 
+		evicted := v.decoded[oldest].img
 		delete(v.decoded, oldest)
+		v.closeImageIfIdle(evicted)
+	}
+}
+
+func (v *viewer) closeImageIfIdle(img *media.Image) {
+	if img == nil || img == v.active {
+		return
+	}
+
+	for _, preloaded := range v.preloaded {
+		if preloaded == img {
+			return
+		}
+	}
+
+	for target := range v.encodes {
+		if target.img == img {
+			return
+		}
+	}
+
+	img.Close()
+}
+
+func (v *viewer) closeDecodedImages() {
+	preloaded := make(map[*media.Image]bool, len(v.preloaded))
+	for _, img := range v.preloaded {
+		preloaded[img] = true
+	}
+
+	for path, entry := range v.decoded {
+		if !preloaded[entry.img] {
+			entry.img.Close()
+		}
+
+		delete(v.decoded, path)
 	}
 }
 

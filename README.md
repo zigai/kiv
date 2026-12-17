@@ -71,7 +71,7 @@ Press `?` inside the viewer for the scrollable keybinding overlay: `u` toggles u
 ### Formats
 
 - **Built-in:** PNG, JPEG, GIF, WebP, BMP, TIFF, and ICO.
-- **Via external tools:** SVG (`rsvg-convert` or `magick`), and AVIF, HEIC, HEIF, and animated WebP (`magick` or `ffmpeg`).
+- **Via external libraries or tools:** AVIF and animated AVIF (`libavif`, `ffmpeg`, or `magick`), SVG (`rsvg-convert` or `magick`), and HEIC, HEIF, and animated WebP (`magick` or `ffmpeg`).
 
 ## Commands
 

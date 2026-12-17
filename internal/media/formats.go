@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"image"
 	"image/jpeg"
@@ -47,13 +48,16 @@ type source struct {
 
 //exhaustruct:optional
 type picture struct {
-	still      image.Image
-	png        []byte // PNG encoding of still, when the decoder already has one
-	colorModel string
-	frames     []Frame
-	loopCount  int
-	exif       EXIF
-	opaque     bool
+	still           image.Image
+	png             []byte // PNG encoding of still, when the decoder already has one
+	colorModel      string
+	frames          []Frame
+	loopCount       int
+	exif            EXIF
+	opaque          bool
+	hasAlpha        bool
+	decodeAnimFrame func(int) (image.Image, error)
+	closeFn         func()
 }
 
 func IsSupportedExtension(path string) bool {
@@ -163,7 +167,9 @@ func (s source) decode(ctx context.Context, maxFrames int) (picture, error) {
 	case formatAVIF, formatHEIC, formatHEIF:
 		// The converter already applied the container's rotation, which takes
 		// precedence over the EXIF orientation it copies into the PNG.
-		pic.exif = ParseEXIF(pic.png)
+		if len(pic.png) > 0 {
+			pic.exif = ParseEXIF(pic.png)
+		}
 
 		return pic, nil
 	}
@@ -201,7 +207,9 @@ func (s source) decodeUnoriented(ctx context.Context, maxFrames int) (picture, e
 		return decodeGIF(s.data, maxFrames)
 	case formatSVG:
 		return decodeConverted(rasterizeSVG(ctx, s))
-	case formatAVIF, formatHEIC, formatHEIF:
+	case formatAVIF:
+		return s.decodeAVIF(ctx, maxFrames)
+	case formatHEIC, formatHEIF:
 		return decodeConverted(convertISOBMFF(ctx, s))
 	case formatWebP:
 		if anim, ok := parseWebPAnimation(s.data); ok {
@@ -220,6 +228,25 @@ func (s source) decodeUnoriented(ctx context.Context, maxFrames int) (picture, e
 	}
 
 	return pic, nil
+}
+
+func (s source) decodeAVIF(ctx context.Context, maxFrames int) (picture, error) {
+	if pic, ok, err := decodeLibAVIF(s.data, maxFrames); ok {
+		return pic, err
+	}
+
+	if maxFrames > 1 {
+		if seq, ok := parseAVIFSequence(s.data); ok {
+			pic, err := decodeAnimatedAVIF(ctx, s, seq, maxFrames)
+			// The still path can show the first frame with whichever
+			// converter is installed.
+			if !errors.Is(err, ErrNoConverter) {
+				return pic, err
+			}
+		}
+	}
+
+	return decodeConverted(convertISOBMFF(ctx, s))
 }
 
 func decodeStdJPEG(data []byte) (picture, error) {
@@ -267,6 +294,12 @@ func isoBMFFFormat(data []byte) string {
 }
 
 func isoBMFFDimensions(ctx context.Context, s source) (int, int, error) {
+	if s.format == formatAVIF {
+		if w, h, ok, err := avifDimensionsNative(s); ok {
+			return w, h, err
+		}
+	}
+
 	var out bytes.Buffer
 
 	err := runConverter(ctx, s, &out, converter{

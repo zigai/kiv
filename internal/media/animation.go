@@ -42,7 +42,7 @@ type Frame struct {
 	Delay    time.Duration
 }
 
-type webpAnimation struct {
+type animation struct {
 	loopCount int
 	delays    []time.Duration
 }
@@ -66,7 +66,16 @@ func (img *Image) FrameImage(index int) image.Image {
 func (img *Image) decodeFrame(idx int) (image.Image, error) {
 	switch {
 	case img.IsAnimated():
-		return img.Frames[img.wrapFrame(idx)].Image, nil
+		wrapped := img.wrapFrame(idx)
+		if frame := img.Frames[wrapped].Image; frame != nil {
+			return frame, nil
+		}
+
+		if img.decodeAnimFrame != nil {
+			return img.decodeAnimFrame(wrapped)
+		}
+
+		return nil, errAnimation
 	case img.decodeStill != nil:
 		return img.decodeStill()
 	default:
@@ -192,9 +201,9 @@ func compositeGIF(g *gif.GIF, maxFrames int) (picture, error) {
 	return pic, nil
 }
 
-func parseWebPAnimation(data []byte) (webpAnimation, bool) {
+func parseWebPAnimation(data []byte) (animation, bool) {
 	var (
-		anim     webpAnimation
+		anim     animation
 		animated bool
 	)
 
@@ -222,7 +231,7 @@ func parseWebPAnimation(data []byte) (webpAnimation, bool) {
 func decodeAnimatedWebP(
 	ctx context.Context,
 	data []byte,
-	anim webpAnimation,
+	anim animation,
 	maxFrames int,
 ) (picture, error) {
 	cfg, err := webp.DecodeConfig(bytes.NewReader(data))
@@ -230,44 +239,60 @@ func decodeAnimatedWebP(
 		return picture{}, fmt.Errorf("decode webp header: %w", err)
 	}
 
-	limit, err := frameLimit(cfg.Width, cfg.Height, maxFrames)
+	return decodeAnimation(
+		formatWebP,
+		cfg.Width,
+		cfg.Height,
+		anim,
+		maxFrames,
+		func(count int, out *bytes.Buffer) error {
+			return runConverter(
+				ctx,
+				source{file: "", data: data, format: formatWebP},
+				out,
+				magickFrames(formatWebP, count),
+				ffmpegFrames(count),
+			)
+		},
+	)
+}
+
+// decodeAnimation splits the output of convert, which writes count
+// full-canvas RGBA frames.
+func decodeAnimation(
+	format string,
+	w int,
+	h int,
+	anim animation,
+	maxFrames int,
+	convert func(count int, out *bytes.Buffer) error,
+) (picture, error) {
+	limit, err := frameLimit(w, h, maxFrames)
 	if err != nil {
 		return picture{}, err
 	}
 
 	limit = min(limit, len(anim.delays))
 	if limit == 0 {
-		return picture{}, fmt.Errorf("%w: webp has no frames", errAnimation)
+		return picture{}, fmt.Errorf("%w: %s has no frames", errAnimation, format)
 	}
 
-	frameSize := cfg.Width * cfg.Height * rgbaPixelSize
+	frameSize := w * h * rgbaPixelSize
 
 	var out bytes.Buffer
 
 	// bytes.Buffer.ReadFrom needs spare room to see EOF without reallocating.
 	out.Grow(limit*frameSize + bytes.MinRead)
 
-	err = runConverter(
-		ctx,
-		source{file: "", data: data, format: formatWebP},
-		&out,
-		converter{name: "magick", args: []string{
-			magickInput(formatWebP, fmt.Sprintf("[0-%d]", limit-1)),
-			"-coalesce", "-depth", "8", "rgba:-",
-		}},
-		converter{name: "ffmpeg", args: []string{
-			"-v", "error", "-i", "-", "-fps_mode", "passthrough",
-			"-frames:v", strconv.Itoa(limit), "-f", "rawvideo", "-pix_fmt", "rgba", "-",
-		}},
-	)
-	if err != nil {
+	if err := convert(limit, &out); err != nil {
 		return picture{}, err
 	}
 
 	if out.Len()%frameSize != 0 {
 		return picture{}, fmt.Errorf(
-			"%w: converted webp frames do not match the canvas",
+			"%w: converted %s frames do not match the canvas",
 			errAnimation,
+			format,
 		)
 	}
 
@@ -280,8 +305,8 @@ func decodeAnimatedWebP(
 		frames = append(frames, Frame{
 			Image: &image.NRGBA{
 				Pix:    pix,
-				Stride: cfg.Width * rgbaPixelSize,
-				Rect:   image.Rect(0, 0, cfg.Width, cfg.Height),
+				Stride: w * rgbaPixelSize,
+				Rect:   image.Rect(0, 0, w, h),
 			},
 			PNGBytes: nil,
 			Delay:    anim.delays[len(frames)],
@@ -295,4 +320,18 @@ func decodeAnimatedWebP(
 	}
 
 	return pic, nil
+}
+
+func magickFrames(format string, count int) converter {
+	return converter{name: "magick", args: []string{
+		magickInput(format, fmt.Sprintf("[0-%d]", count-1)),
+		"-coalesce", "-depth", "8", "rgba:-",
+	}}
+}
+
+func ffmpegFrames(count int) converter {
+	return converter{name: "ffmpeg", args: []string{
+		"-v", "error", "-i", "-", "-map", "0:v:0", "-fps_mode", "passthrough",
+		"-frames:v", strconv.Itoa(count), "-f", "rawvideo", "-pix_fmt", "rgba", "-",
+	}}
 }

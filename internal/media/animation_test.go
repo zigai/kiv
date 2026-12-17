@@ -2,9 +2,13 @@ package media_test
 
 import (
 	"bytes"
+	"errors"
 	"image"
 	"image/color"
 	"image/gif"
+	"os"
+	"path/filepath"
+	"sync"
 	"testing"
 	"time"
 
@@ -230,4 +234,145 @@ func TestAnimatedWebP(t *testing.T) {
 	}
 
 	requirePixels(t, decodePNG(t, thumb), [][]color.NRGBA{{redPx, redPx}})
+}
+
+func TestAnimatedAVIF(t *testing.T) {
+	solid := func(px color.NRGBA) []color.NRGBA { return []color.NRGBA{px, px, px, px} }
+	half := func(px color.NRGBA) []color.NRGBA { return []color.NRGBA{px, px, clearPx, clearPx} }
+	pair := []time.Duration{70 * time.Millisecond, 70 * time.Millisecond}
+
+	tests := []struct {
+		file      string
+		loopCount int
+		hasAlpha  bool
+		rows      [][]color.NRGBA
+		delays    []time.Duration
+	}{
+		{
+			// Edit list with the repeat flag and a repetition count of 2.
+			file:      "anim-3-plays.avif",
+			loopCount: 3,
+			rows:      [][]color.NRGBA{solid(redPx), solid(greenPx), solid(bluePx)},
+			delays: []time.Duration{
+				70 * time.Millisecond,
+				70 * time.Millisecond,
+				120 * time.Millisecond,
+			},
+		},
+		{
+			// Edit list without the repeat flag.
+			file:      "anim-once.avif",
+			loopCount: 1,
+			rows:      [][]color.NRGBA{solid(redPx), solid(greenPx)},
+			delays:    pair,
+		},
+		{
+			// No edit list.
+			file:      "anim-infinite.avif",
+			loopCount: 0,
+			rows:      [][]color.NRGBA{solid(redPx), solid(greenPx)},
+			delays:    pair,
+		},
+		{
+			// Separate alpha sequence track.
+			file:      "anim-alpha.avif",
+			loopCount: 0,
+			hasAlpha:  true,
+			rows:      [][]color.NRGBA{half(redPx), half(greenPx)},
+			delays:    pair,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.file, func(t *testing.T) {
+			path := filepath.Join("testdata", tt.file)
+
+			img, err := media.Load(t.Context(), path)
+			if errors.Is(err, media.ErrNoConverter) {
+				t.Skip("neither libavif nor ffmpeg/magick installed")
+			}
+
+			if err != nil {
+				t.Fatalf("load avif: %v", err)
+			}
+
+			defer img.Close()
+
+			if len(img.Frames) != len(tt.rows) || img.LoopCount != tt.loopCount ||
+				img.Width != 4 || img.Height != 2 || img.HasAlpha != tt.hasAlpha {
+				t.Fatalf(
+					"got %d frames, %d loops, %dx%d alpha=%v, want %d frames, %d loops, 4x2 alpha=%v",
+					len(img.Frames),
+					img.LoopCount,
+					img.Width,
+					img.Height,
+					img.HasAlpha,
+					len(tt.rows),
+					tt.loopCount,
+					tt.hasAlpha,
+				)
+			}
+
+			for i, row := range tt.rows {
+				requirePixels(t, img.FrameImage(i), [][]color.NRGBA{row, row})
+
+				if img.Frames[i].Delay != tt.delays[i] {
+					t.Fatalf("frame %d delay = %v, want %v", i, img.Frames[i].Delay, tt.delays[i])
+				}
+			}
+
+			requirePixels(t, img.FrameImage(len(tt.rows)), [][]color.NRGBA{tt.rows[0], tt.rows[0]})
+			requirePixels(
+				t,
+				img.FrameImage(-1),
+				[][]color.NRGBA{tt.rows[len(tt.rows)-1], tt.rows[len(tt.rows)-1]},
+			)
+
+			w, h, thumb, err := media.Thumbnail(t.Context(), path, 2)
+			if err != nil || w != 4 || h != 2 {
+				t.Fatalf("thumbnail = %dx%d, %v, want 4x2", w, h, err)
+			}
+
+			if got := decodePNG(t, thumb).Bounds().Size(); got != image.Pt(2, 1) {
+				t.Fatalf("thumbnail size = %v, want 2x1", got)
+			}
+		})
+	}
+}
+
+func TestAnimatedAVIFStreamingAccess(t *testing.T) {
+	path := filepath.Join("..", "..", "assets", "demo.avif")
+	if _, err := os.Stat(path); err != nil {
+		t.Skip("demo.avif not available")
+	}
+
+	img, err := media.Load(t.Context(), path)
+	if errors.Is(err, media.ErrNoConverter) {
+		t.Skip("neither libavif nor ffmpeg/magick installed")
+	}
+
+	if err != nil {
+		t.Fatalf("load demo.avif: %v", err)
+	}
+
+	defer img.Close()
+
+	if !img.IsAnimated() {
+		t.Fatal("demo.avif should be animated")
+	}
+
+	// Exercise out-of-order and concurrent frame decoding across the stream.
+	indices := []int{0, len(img.Frames) - 1, len(img.Frames) / 2, 1, 0}
+
+	var wg sync.WaitGroup
+	for _, idx := range indices {
+		wg.Go(func() {
+			frame := img.FrameImage(idx)
+			if got := frame.Bounds().Size(); got != image.Pt(img.Width, img.Height) {
+				t.Errorf("frame %d size = %v, want %dx%d", idx, got, img.Width, img.Height)
+			}
+		})
+	}
+
+	wg.Wait()
 }

@@ -294,11 +294,13 @@ func TestSVGWithoutDeclaredSizeHasConsistentDimensions(t *testing.T) {
 }
 
 func TestLoadAVIF(t *testing.T) {
-	requireAnyTool(t, "magick", "ffmpeg")
-
 	data := decodeFixture(t, avifFixture)
 
 	w, h, err := media.DimensionsBytes(t.Context(), data)
+	if errors.Is(err, media.ErrNoConverter) {
+		t.Skip("neither libavif nor magick/ffmpeg installed")
+	}
+
 	if err != nil || w != 16 || h != 8 {
 		t.Fatalf("dimensions = %dx%d, %v, want 16x8", w, h, err)
 	}
@@ -397,9 +399,15 @@ func TestCancellationStopsRunningConverter(t *testing.T) {
 func TestConvertedFormatsReportMissingTools(t *testing.T) {
 	t.Setenv("PATH", t.TempDir())
 
+	heicHeader := []byte{
+		0x00, 0x00, 0x00, 0x18, 'f', 't', 'y', 'p',
+		'h', 'e', 'i', 'c', 0x00, 0x00, 0x00, 0x00,
+		'm', 'i', 'f', '1', 'h', 'e', 'i', 'c',
+	}
+
 	tests := map[string][]byte{
 		"icon.svg":   []byte(`<svg xmlns="http://www.w3.org/2000/svg" width="4" height="4"/>`),
-		"photo.avif": decodeFixture(t, avifFixture),
+		"photo.heic": heicHeader,
 		"anim.webp":  decodeFixture(t, animatedWebPFixture),
 	}
 

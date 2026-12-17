@@ -37,12 +37,22 @@ type Image struct {
 	SourceImage image.Image // nil when pixels are decoded on demand; use FrameImage
 	LoopCount   int         // total number of plays; 0 = infinite
 
-	decodeStill func() (image.Image, error)
-	loadPNG     func() ([]byte, error) // reads PNGBytes on first use
+	decodeStill     func() (image.Image, error)
+	decodeAnimFrame func(int) (image.Image, error)
+	closeFn         func()
+	loadPNG         func() ([]byte, error) // reads PNGBytes on first use
 
 	mu       sync.Mutex // guards PNGBytes and Frames[i].PNGBytes
 	PNGBytes []byte     // untransformed still PNG; Render fills it on first use, so read it there
 	Frames   []Frame    // set only for animated images
+}
+
+// Close releases any native decoder state held by streaming animations. It is
+// safe to call multiple times, and images without native state ignore it.
+func (img *Image) Close() {
+	if img != nil && img.closeFn != nil {
+		img.closeFn()
+	}
 }
 
 // LoadOptions tunes [LoadWithOptions].
@@ -233,29 +243,31 @@ func (s source) load(ctx context.Context, displayPath string) (*Image, error) {
 		return nil, fmt.Errorf("decode image %q: %w", displayPath, err)
 	}
 
-	hasAlpha := (!pic.opaque && !isOpaque(pic.still)) ||
+	hasAlpha := pic.hasAlpha || (!pic.opaque && !isOpaque(pic.still)) ||
 		slices.ContainsFunc(pic.frames, func(f Frame) bool {
-			return !isOpaque(f.Image)
+			return f.Image != nil && !isOpaque(f.Image)
 		})
 	bounds := pic.still.Bounds()
 
 	return &Image{
-		Path:        displayPath,
-		Width:       bounds.Dx(),
-		Height:      bounds.Dy(),
-		Format:      s.format,
-		FileSize:    int64(len(s.data)),
-		ModTime:     time.Time{},
-		ColorModel:  pic.colorModel,
-		HasAlpha:    hasAlpha,
-		EXIF:        pic.exif,
-		PNGBytes:    pic.png,
-		SourceImage: pic.still,
-		Frames:      pic.frames,
-		LoopCount:   pic.loopCount,
-		decodeStill: nil,
-		loadPNG:     nil,
-		mu:          sync.Mutex{},
+		Path:            displayPath,
+		Width:           bounds.Dx(),
+		Height:          bounds.Dy(),
+		Format:          s.format,
+		FileSize:        int64(len(s.data)),
+		ModTime:         time.Time{},
+		ColorModel:      pic.colorModel,
+		HasAlpha:        hasAlpha,
+		EXIF:            pic.exif,
+		PNGBytes:        pic.png,
+		SourceImage:     pic.still,
+		Frames:          pic.frames,
+		LoopCount:       pic.loopCount,
+		decodeStill:     nil,
+		decodeAnimFrame: pic.decodeAnimFrame,
+		closeFn:         pic.closeFn,
+		loadPNG:         nil,
+		mu:              sync.Mutex{},
 	}, nil
 }
 
@@ -276,22 +288,24 @@ func (s source) lazyPNG(displayPath string) (*Image, bool) {
 	}
 
 	return &Image{
-		Path:        displayPath,
-		Width:       info.width,
-		Height:      info.height,
-		Format:      s.format,
-		FileSize:    int64(len(s.data)),
-		ModTime:     time.Time{},
-		ColorModel:  info.colorModel,
-		HasAlpha:    info.hasAlpha,
-		EXIF:        exif,
-		PNGBytes:    s.data,
-		SourceImage: nil,
-		Frames:      nil,
-		LoopCount:   0,
-		decodeStill: lazyPNGDecoder(func() ([]byte, error) { return s.data, nil }),
-		loadPNG:     nil,
-		mu:          sync.Mutex{},
+		Path:            displayPath,
+		Width:           info.width,
+		Height:          info.height,
+		Format:          s.format,
+		FileSize:        int64(len(s.data)),
+		ModTime:         time.Time{},
+		ColorModel:      info.colorModel,
+		HasAlpha:        info.hasAlpha,
+		EXIF:            exif,
+		PNGBytes:        s.data,
+		SourceImage:     nil,
+		Frames:          nil,
+		LoopCount:       0,
+		decodeStill:     lazyPNGDecoder(func() ([]byte, error) { return s.data, nil }),
+		decodeAnimFrame: nil,
+		closeFn:         nil,
+		loadPNG:         nil,
+		mu:              sync.Mutex{},
 	}, true
 }
 
@@ -314,20 +328,22 @@ func lazyPNGFile(f *os.File, path string, info fs.FileInfo) (*Image, bool) {
 	}
 
 	img := &Image{
-		Path:        path,
-		Width:       header.width,
-		Height:      header.height,
-		Format:      formatPNG,
-		FileSize:    info.Size(),
-		ModTime:     info.ModTime(),
-		ColorModel:  header.colorModel,
-		HasAlpha:    header.hasAlpha,
-		EXIF:        exif,
-		PNGBytes:    nil,
-		SourceImage: nil,
-		Frames:      nil,
-		LoopCount:   0,
-		decodeStill: nil,
+		Path:            path,
+		Width:           header.width,
+		Height:          header.height,
+		Format:          formatPNG,
+		FileSize:        info.Size(),
+		ModTime:         info.ModTime(),
+		ColorModel:      header.colorModel,
+		HasAlpha:        header.hasAlpha,
+		EXIF:            exif,
+		PNGBytes:        nil,
+		SourceImage:     nil,
+		Frames:          nil,
+		LoopCount:       0,
+		decodeStill:     nil,
+		decodeAnimFrame: nil,
+		closeFn:         nil,
 		loadPNG: sync.OnceValues(func() ([]byte, error) {
 			data, err := os.ReadFile(absPath)
 			if err != nil {
