@@ -12,7 +12,7 @@ import (
 
 const (
 	defaultDebounce = 100 * time.Millisecond
-	changeOps       = fsnotify.Write | fsnotify.Create | fsnotify.Rename
+	changeOps       = fsnotify.Write | fsnotify.Create | fsnotify.Rename | fsnotify.Remove
 )
 
 var ErrWatcherClosed = errors.New("file watcher is closed")
@@ -25,19 +25,21 @@ type Watcher struct {
 	switches chan targetSwitch
 	wg       sync.WaitGroup
 
-	mu     sync.Mutex // guards target and closed, and serializes SetTarget with Close
-	target string
-	closed bool
+	mu         sync.Mutex // guards target, emitTarget, and closed, and serializes SetTarget with Close
+	target     string
+	emitTarget string
+	closed     bool
 }
 
 type targetSwitch struct {
-	path    string
-	applied chan struct{}
+	watchPath string
+	emitPath  string
+	applied   chan struct{}
 }
 
 // OpenWatcher creates a debounced file watcher. Events emits the watched path
-// whenever the file is written, created, or renamed. A non-positive debounce
-// selects the default of 100ms.
+// whenever the file is written, created, renamed, or removed. A non-positive
+// debounce selects the default of 100ms.
 func OpenWatcher(debounce time.Duration) (*Watcher, error) {
 	fsWatcher, err := fsnotify.NewWatcher()
 	if err != nil {
@@ -50,14 +52,15 @@ func OpenWatcher(debounce time.Duration) (*Watcher, error) {
 	}
 
 	w := &Watcher{
-		fs:       fsWatcher,
-		debounce: interval,
-		events:   make(chan string, 1),
-		switches: make(chan targetSwitch),
-		wg:       sync.WaitGroup{},
-		mu:       sync.Mutex{},
-		target:   "",
-		closed:   false,
+		fs:         fsWatcher,
+		debounce:   interval,
+		events:     make(chan string, 1),
+		switches:   make(chan targetSwitch),
+		wg:         sync.WaitGroup{},
+		mu:         sync.Mutex{},
+		target:     "",
+		emitTarget: "",
+		closed:     false,
 	}
 	w.wg.Go(w.loop)
 
@@ -75,7 +78,8 @@ func (w *Watcher) SetTarget(path string) error {
 		return ErrWatcherClosed
 	}
 
-	target := ""
+	watchTarget := ""
+	emitTarget := ""
 
 	if path != "" {
 		absPath, err := filepath.Abs(path)
@@ -83,28 +87,44 @@ func (w *Watcher) SetTarget(path string) error {
 			return fmt.Errorf("resolve %q: %w", path, err)
 		}
 
+		resolved := resolveWatchTarget(absPath)
+
 		// Repeated even for an unchanged directory: the kernel drops the watch
 		// when a directory is deleted, and it may have been recreated since.
-		if err := w.fs.Add(filepath.Dir(absPath)); err != nil {
-			return fmt.Errorf("watch directory of %q: %w", absPath, err)
+		if err := w.fs.Add(filepath.Dir(resolved)); err != nil {
+			return fmt.Errorf("watch directory of %q: %w", resolved, err)
 		}
 
-		target = absPath
+		watchTarget = resolved
+		emitTarget = absPath
 	}
 
-	if target == w.target {
+	if watchTarget == w.target && emitTarget == w.emitTarget {
 		return nil
 	}
 
 	previous := w.target
-	w.target = target
+	w.target = watchTarget
+	w.emitTarget = emitTarget
 
 	applied := make(chan struct{})
-	w.switches <- targetSwitch{path: target, applied: applied}
+	w.switches <- targetSwitch{watchPath: watchTarget, emitPath: emitTarget, applied: applied}
 
 	<-applied
 
-	return w.unwatchPrevious(previous, target)
+	return w.unwatchPrevious(previous, watchTarget)
+}
+
+func resolveWatchTarget(absPath string) string {
+	if resolved, err := filepath.EvalSymlinks(absPath); err == nil {
+		return resolved
+	}
+
+	if dirResolved, err := filepath.EvalSymlinks(filepath.Dir(absPath)); err == nil {
+		return filepath.Join(dirResolved, filepath.Base(absPath))
+	}
+
+	return absPath
 }
 
 // Events returns the channel of changed target paths. At most one notification
@@ -160,7 +180,8 @@ func (w *Watcher) loop() {
 	timer.Stop()
 	defer timer.Stop()
 
-	target := ""
+	watchTarget := ""
+	emitTarget := ""
 	fsEvents, fsErrors := w.fs.Events, w.fs.Errors
 
 	for {
@@ -173,23 +194,24 @@ func (w *Watcher) loop() {
 			timer.Stop()
 			w.discardPending()
 
-			target = change.path
+			watchTarget = change.watchPath
+			emitTarget = change.emitPath
 			close(change.applied)
 		case event, ok := <-fsEvents:
 			if !ok {
 				fsEvents = nil
-			} else if isTargetChange(event, target) {
+			} else if isTargetChange(event, watchTarget) {
 				timer.Reset(w.debounce)
 			}
 		case err, ok := <-fsErrors:
 			if !ok {
 				fsErrors = nil
-			} else if target != "" && errors.Is(err, fsnotify.ErrEventOverflow) {
+			} else if watchTarget != "" && errors.Is(err, fsnotify.ErrEventOverflow) {
 				// Dropped events may have included the target.
 				timer.Reset(w.debounce)
 			}
 		case <-timer.C:
-			w.notify(target)
+			w.notify(emitTarget)
 		}
 	}
 }

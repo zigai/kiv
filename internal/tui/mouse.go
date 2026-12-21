@@ -339,7 +339,7 @@ func (v *viewer) menuClick(button tea.MouseButton, col int, row int) tea.Cmd {
 		switch {
 		case !onEntry:
 		case entry.kind == menuEntryImage:
-			v.toggleMarkOf(entry.path)
+			return v.toggleMarkOf(entry.path)
 		case entry.kind == menuEntryDir:
 			return v.switchDirectory(entry.path, "")
 		}
@@ -365,7 +365,7 @@ func (v *viewer) pickerClick(button tea.MouseButton, col int, row int) tea.Cmd {
 		}
 	case tea.MouseRight:
 		if onMatch {
-			v.toggleMarkOf(v.paths[v.picker.matches[index]])
+			return v.toggleMarkOf(v.paths[v.picker.matches[index]])
 		}
 	}
 

@@ -220,15 +220,16 @@ func TestStartIndexMustExist(t *testing.T) {
 		args  []string
 		want  string
 	}{
-		{nil, []string{"--index", "2", dir}, "kiv: image index out of range: 2 (found 2)\n"},
+		{nil, []string{"--index", "2", dir}, "kiv: image index out of range: 2 (found 2)"},
 		{
 			bytes.NewReader(pngBytes(t, 4, 4)),
 			[]string{"-i1", "-"},
-			"kiv: image index out of range: 1 (found 1)\n",
+			"kiv: image index out of range: 1 (found 1)",
 		},
 	} {
 		stdout, stderr, code := runCLI(t, test.stdin, test.args...)
-		if code != 1 || stdout != "" || stderr != test.want {
+		if code != 2 || stdout != "" || !strings.Contains(stderr, test.want) ||
+			!strings.Contains(stderr, "Usage:") {
 			t.Errorf("%v: code = %d, stdout = %q, stderr = %q", test.args, code, stdout, stderr)
 		}
 	}
@@ -352,6 +353,7 @@ func TestClosedOutputPipeIsNotAnError(t *testing.T) {
 	}
 
 	for _, args := range [][]string{
+		{"--help"},
 		{"--version"},
 		{"--completion", "bash"},
 		{"--completion", "zsh"},
@@ -359,14 +361,21 @@ func TestClosedOutputPipeIsNotAnError(t *testing.T) {
 		{"--fit-size", "80x24", imagePath},
 		{"--thumb", "10", imagePath},
 	} {
-		var stderr bytes.Buffer
+		var (
+			opts   rootOptions
+			stderr bytes.Buffer
+		)
 
-		cmd := newRootCommand()
+		cmd := opts.command()
 		cmd.SetOut(brokenPipeWriter{})
 		cmd.SetErr(&stderr)
 		cmd.SetArgs(args)
 
 		failed, err := cmd.ExecuteContextC(t.Context())
+		if err == nil {
+			err = opts.helpErr
+		}
+
 		if err == nil {
 			t.Errorf("%v: the write error was dropped", args)
 		}
@@ -436,17 +445,21 @@ func runCLI(t *testing.T, stdin io.Reader, args ...string) (string, string, int)
 
 func executeCommand(stdin io.Reader, args ...string) (string, string, *cobra.Command, error) {
 	var (
+		opts   rootOptions
 		stdout bytes.Buffer
 		stderr bytes.Buffer
 	)
 
-	rootCommand := newRootCommand()
+	rootCommand := opts.command()
 	rootCommand.SetIn(stdin)
 	rootCommand.SetOut(&stdout)
 	rootCommand.SetErr(&stderr)
 	rootCommand.SetArgs(args)
 
 	cmd, err := rootCommand.ExecuteC()
+	if err == nil {
+		err = opts.helpErr
+	}
 
 	return stdout.String(), stderr.String(), cmd, err
 }
@@ -1038,5 +1051,73 @@ func TestHelpListsListKeysUnderConfig(t *testing.T) {
 	configSection, _, _ := strings.Cut(afterConfig, "\n\n")
 	if !strings.Contains(configSection, "--list-keys") {
 		t.Errorf("--list-keys is not under Config: in:\n%s", configSection)
+	}
+}
+
+func TestCompletionNamedFileIsNotMisroutedAsSubcommand(t *testing.T) {
+	dir := t.TempDir()
+	t.Chdir(dir)
+
+	if err := os.WriteFile(
+		filepath.Join(dir, "completion"),
+		pngBytes(t, 12, 8),
+		0o600,
+	); err != nil {
+		t.Fatal(err)
+	}
+
+	stdout, stderr, code := runCLI(t, nil, "--thumb", "8", "completion")
+	if code != 0 || stderr != "" || !strings.HasPrefix(stdout, "12 8 ") {
+		t.Fatalf("--thumb 8 completion: code=%d stdout=%q stderr=%q", code, stdout, stderr)
+	}
+
+	if err := os.Remove(filepath.Join(dir, "completion")); err != nil {
+		t.Fatal(err)
+	}
+
+	stdout, stderr, code = runCLI(t, nil, "completion")
+	if code != 1 || stdout != "" || !strings.Contains(stderr, "completion") {
+		t.Fatalf("missing completion file: code=%d stdout=%q stderr=%q", code, stdout, stderr)
+	}
+}
+
+type failingWriter struct{ err error }
+
+func (w failingWriter) Write([]byte) (int, error) {
+	return 0, w.err
+}
+
+func TestHelpWriteFailureExitsOne(t *testing.T) {
+	var (
+		opts   rootOptions
+		stderr bytes.Buffer
+	)
+
+	cmd := opts.command()
+	cmd.SetOut(failingWriter{err: syscall.ENOSPC})
+	cmd.SetErr(&stderr)
+	cmd.SetArgs([]string{"--help"})
+
+	failed, err := cmd.ExecuteContextC(t.Context())
+	if err == nil {
+		err = opts.helpErr
+	}
+
+	code := renderError(&stderr, failed, err, false)
+	if code != 1 || !strings.Contains(stderr.String(), "print help:") {
+		t.Fatalf("code=%d stderr=%q, want exit 1 with print help error", code, stderr.String())
+	}
+}
+
+func TestPrintPathsRejectsNewline(t *testing.T) {
+	var out bytes.Buffer
+
+	err := printPaths(&out, []string{"/photos/bad\nname.png"})
+	if !errors.Is(err, errMultilineMarkedPath) || out.Len() != 0 {
+		t.Fatalf(
+			"printPaths() err=%v out=%q, want errMultilineMarkedPath and empty out",
+			err,
+			out.String(),
+		)
 	}
 }

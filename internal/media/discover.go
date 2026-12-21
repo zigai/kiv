@@ -121,6 +121,10 @@ func Discover(ctx context.Context, paths []string, opts DiscoverOptions) ([]stri
 // ResolvePath resolves raw to an absolute path that exists, reporting
 // whether it names a directory.
 func ResolvePath(raw string) (string, bool, error) {
+	if raw == "" {
+		return "", false, fmt.Errorf("stat %q: %w", raw, fs.ErrNotExist)
+	}
+
 	abs, err := filepath.Abs(raw)
 	if err != nil {
 		return "", false, fmt.Errorf("resolve path %q: %w", raw, err)
@@ -358,8 +362,9 @@ func listImages(ctx context.Context, dir string, opts DiscoverOptions) ([]string
 
 	imgs := make([]string, 0, len(entries))
 	for _, entry := range entries {
-		if !entry.IsDir() && IsSupportedExtension(entry.Name()) {
-			imgs = append(imgs, filepath.Join(dir, entry.Name()))
+		fullPath := filepath.Join(dir, entry.Name())
+		if isDiscoverableImage(fullPath, entry) {
+			imgs = append(imgs, fullPath)
 		}
 	}
 
@@ -433,7 +438,7 @@ func walkImages(ctx context.Context, dir string) ([]string, error) {
 			return fs.SkipDir
 		case entry.IsDir() && path != root && strings.HasPrefix(entry.Name(), "."):
 			return fs.SkipDir
-		case !entry.IsDir() && IsSupportedExtension(path):
+		case isDiscoverableImage(path, entry):
 			imgs = append(imgs, path)
 		}
 
@@ -444,6 +449,24 @@ func walkImages(ctx context.Context, dir string) ([]string, error) {
 	}
 
 	return imgs, nil
+}
+
+func isDiscoverableImage(path string, entry fs.DirEntry) bool {
+	if entry.IsDir() || !IsSupportedExtension(entry.Name()) {
+		return false
+	}
+
+	if entry.Type().IsRegular() {
+		return true
+	}
+
+	if entry.Type()&fs.ModeSymlink == 0 && entry.Type()&fs.ModeIrregular == 0 {
+		return false
+	}
+
+	info, err := os.Stat(path)
+
+	return err == nil && info.Mode().IsRegular()
 }
 
 func orderPaths(ctx context.Context, paths []string, opts DiscoverOptions) error {

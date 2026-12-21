@@ -2,10 +2,12 @@ package cli
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
 	"os/signal"
+	"strings"
 
 	"github.com/spf13/cobra"
 	"golang.org/x/sys/unix"
@@ -16,6 +18,8 @@ import (
 )
 
 const ttyPath = "/dev/tty"
+
+var errMultilineMarkedPath = errors.New("marked path contains newline")
 
 type viewerSettings struct {
 	sort       media.SortMode
@@ -133,6 +137,7 @@ func (o *rootOptions) view(
 		caps.Protocol == kitty.ProtocolHalfblock
 	opts.Protocol = caps.Protocol
 	opts.LocalTransport = caps.SupportsLocalTransport
+	opts.SHMTransport = caps.SupportsSHMTransport
 	opts.Loader = func(ctx context.Context, path string) (*media.Image, error) {
 		return media.LoadWithOptions(
 			ctx,
@@ -274,7 +279,9 @@ func (o *rootOptions) selectStart(opts *tui.Options, cmd *cobra.Command) error {
 	}
 
 	if o.startIndex >= len(opts.Paths) {
-		return fmt.Errorf("%w: %d (found %d)", errIndexOutOfRange, o.startIndex, len(opts.Paths))
+		return usageError{
+			err: fmt.Errorf("%w: %d (found %d)", errIndexOutOfRange, o.startIndex, len(opts.Paths)),
+		}
 	}
 
 	opts.InitialIndex = o.startIndex
@@ -284,6 +291,10 @@ func (o *rootOptions) selectStart(opts *tui.Options, cmd *cobra.Command) error {
 
 func printPaths(out io.Writer, paths []string) error {
 	for _, path := range paths {
+		if strings.ContainsAny(path, "\r\n") {
+			return fmt.Errorf("%w: %q", errMultilineMarkedPath, path)
+		}
+
 		if _, err := fmt.Fprintln(out, path); err != nil {
 			return fmt.Errorf("print marked paths: %w", err)
 		}

@@ -127,17 +127,8 @@ func (v *viewer) applyTransform(change func(media.Transform) media.Transform) te
 	tr := change(v.transforms[path])
 	v.transforms[path] = tr
 
-	mode := v.vp.FitMode
 	width, height := tr.Dimensions(v.active.Width, v.active.Height)
-	v.vp = viewport.New(width, height, v.canvasCols(), v.canvasRows(), v.cellW, v.cellH)
-
-	switch mode {
-	case viewport.FitWidth:
-		v.vp.FitWidth()
-	case viewport.FitHeight:
-		v.vp.FitHeight()
-	case viewport.FitContain, viewport.FitNone:
-	}
+	v.vp.SetGeometry(width, height, v.canvasCols(), v.canvasRows(), v.cellW, v.cellH)
 
 	return tea.Batch(v.requestPopupResize(width, height), v.showFrame())
 }
@@ -191,28 +182,44 @@ func (v *viewer) toggleBorderless() tea.Cmd {
 }
 
 func (v *viewer) toggleMark() tea.Cmd {
-	v.toggleMarkOf(v.currentPath())
-
-	return nil
+	return v.toggleMarkOf(v.currentPath())
 }
 
-func (v *viewer) toggleMarkOf(path string) {
-	v.setMarked(path, !v.marked[path])
+func (v *viewer) toggleMarkOf(path string) tea.Cmd {
+	return v.setMarked(path, !v.marked[path])
 }
 
-func (v *viewer) setMark(on bool) {
-	v.setMarked(v.currentPath(), on)
+func (v *viewer) setMark(on bool) tea.Cmd {
+	return v.setMarked(v.currentPath(), on)
 }
 
-func (v *viewer) setMarked(path string, on bool) {
+func (v *viewer) setMarked(path string, on bool) tea.Cmd {
 	switch {
 	case path == "" || v.marked[path] == on:
+		return nil
 	case on:
+		if reason := markRefusal(path); reason != "" {
+			return v.setStatus(reason)
+		}
+
 		v.marked[path] = true
 		v.markedOrder = append(v.markedOrder, path)
 	default:
 		delete(v.marked, path)
 		v.markedOrder = slices.DeleteFunc(v.markedOrder, func(p string) bool { return p == path })
+	}
+
+	return nil
+}
+
+func markRefusal(path string) string {
+	switch {
+	case path == StdinPath:
+		return "cannot mark stdin"
+	case strings.ContainsAny(path, "\r\n"):
+		return "cannot mark path with newline"
+	default:
+		return ""
 	}
 }
 
@@ -223,13 +230,17 @@ func (v *viewer) clearMarks() {
 
 func (v *viewer) markAll() {
 	for _, path := range v.paths {
-		v.setMarked(path, true)
+		if markRefusal(path) == "" {
+			v.setMarked(path, true)
+		}
 	}
 }
 
 func (v *viewer) invertMarks() {
 	for _, path := range v.paths {
-		v.toggleMarkOf(path)
+		if v.marked[path] || markRefusal(path) == "" {
+			v.toggleMarkOf(path)
+		}
 	}
 }
 

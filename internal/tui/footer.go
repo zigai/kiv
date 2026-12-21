@@ -129,7 +129,13 @@ func renderFooterLayout(spec footerSpec, styles uiStyles) footerLayout {
 	} else {
 		right := fitFooterRight(spec, styles)
 		rightWidth := partsWidth(right)
-		left := footerLeftSegments(spec, styles, max(spec.width-rightWidth-footerGap, 0))
+
+		leftBudget := max(spec.width-rightWidth-footerGap, 0)
+		if len(right) == 0 {
+			leftBudget = spec.width
+		}
+
+		left := footerLeftSegments(spec, styles, leftBudget)
 		gap := max(spec.width-segmentsWidth(left)-rightWidth, 0)
 
 		writer.write(left)
@@ -239,6 +245,34 @@ func partsWidth(parts []footerPart) int {
 func trashSegments(spec footerSpec, styles uiStyles) []footerSegment {
 	const before = "trash "
 
+	keys := trashKeySegments(spec, styles)
+	hint := wrapTrashKeys(keys, " [", styles)
+	shortHint := wrapTrashKeys(keys, "[", styles)
+	afterWidth := lipgloss.Width("?") + segmentsWidth(hint)
+
+	if spec.width < afterWidth {
+		if len(shortHint) > 0 && spec.width >= segmentsWidth(shortHint) {
+			return shortHint
+		}
+
+		return nil
+	}
+
+	base := filepath.Base(spec.trashTarget)
+	if spec.width < lipgloss.Width(before)+afterWidth {
+		budget := spec.width - afterWidth
+		name := truncateRight(base, budget)
+
+		return append([]footerSegment{{text: name + "?", style: styles.bright}}, hint...)
+	}
+
+	budget := spec.width - lipgloss.Width(before) - afterWidth
+	name := truncateRight(base, budget)
+
+	return append([]footerSegment{{text: before + name + "?", style: styles.bright}}, hint...)
+}
+
+func trashKeySegments(spec footerSpec, styles uiStyles) []footerSegment {
 	var keys []footerSegment
 
 	if spec.trashAccept != "" {
@@ -259,26 +293,26 @@ func trashSegments(spec footerSpec, styles uiStyles) []footerSegment {
 		})
 	}
 
-	var hint []footerSegment
+	return keys
+}
 
-	if len(keys) > 0 {
-		hint = append(hint, footerSegment{text: " [", style: styles.bright})
-
-		for i, key := range keys {
-			if i > 0 {
-				hint = append(hint, footerSegment{text: "/", style: styles.bright})
-			}
-
-			hint = append(hint, key)
-		}
-
-		hint = append(hint, footerSegment{text: "]", style: styles.bright})
+func wrapTrashKeys(keys []footerSegment, open string, styles uiStyles) []footerSegment {
+	if len(keys) == 0 {
+		return nil
 	}
 
-	budget := spec.width - lipgloss.Width(before+"?") - segmentsWidth(hint)
-	name := truncateRight(filepath.Base(spec.trashTarget), budget)
+	hint := make([]footerSegment, 0, len(keys)*2+1)
+	hint = append(hint, footerSegment{text: open, style: styles.bright})
 
-	return append([]footerSegment{{text: before + name + "?", style: styles.bright}}, hint...)
+	for i, key := range keys {
+		if i > 0 {
+			hint = append(hint, footerSegment{text: "/", style: styles.bright})
+		}
+
+		hint = append(hint, key)
+	}
+
+	return append(hint, footerSegment{text: "]", style: styles.bright})
 }
 
 func footerLeftReserve(spec footerSpec) int {
@@ -445,6 +479,10 @@ func fitFooterRight(spec footerSpec, styles uiStyles) []footerPart {
 	// Parts are ordered from least to most important.
 	for len(parts) > 1 && partsWidth(parts) > budget {
 		parts = parts[1:]
+	}
+
+	if len(parts) == 1 && partsWidth(parts) > spec.width {
+		return nil
 	}
 
 	return parts

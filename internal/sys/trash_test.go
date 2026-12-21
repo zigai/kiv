@@ -398,3 +398,43 @@ func TestTrashDarwinKeepsFilesWithSameName(t *testing.T) {
 	assertContent(t, filepath.Join(trash, "image.png"), "a")
 	assertContent(t, filepath.Join(trash, "image.png.2"), "b")
 }
+
+func TestTrashFreeDesktopFallsBackWhenToolFails(t *testing.T) {
+	t.Run("gio fails and leaves file", func(t *testing.T) {
+		dir := t.TempDir()
+		bin := filepath.Join(dir, "bin")
+		source := filepath.Join(dir, "image.png")
+		writeFile(t, source, "image")
+		writeScript(t, filepath.Join(bin, "gio"), "exit 1")
+		writeScript(t, filepath.Join(bin, "trash-put"), "exit 1")
+
+		t.Setenv("PATH", bin)
+		t.Setenv("XDG_DATA_HOME", dir)
+
+		if err := trashFreeDesktop(t.Context(), source); err != nil {
+			t.Fatalf("trashFreeDesktop() error = %v, want nil via XDG fallback", err)
+		}
+
+		assertMissing(t, source)
+		assertContent(t, filepath.Join(dir, "Trash", "files", "image.png"), "image")
+	})
+
+	t.Run("gio removes file before failing does not run second tool", func(t *testing.T) {
+		dir := t.TempDir()
+		bin := filepath.Join(dir, "bin")
+		log := filepath.Join(dir, "trash-put.log")
+		source := filepath.Join(dir, "image.png")
+		writeFile(t, source, "image")
+		writeScript(t, filepath.Join(bin, "gio"), "/bin/rm -f \"$3\"\nexit 1")
+		writeScript(t, filepath.Join(bin, "trash-put"), "echo ran > '"+log+"'\nexit 0")
+
+		t.Setenv("PATH", bin)
+		t.Setenv("XDG_DATA_HOME", dir)
+
+		if err := trashFreeDesktop(t.Context(), source); err == nil {
+			t.Fatal("trashFreeDesktop() succeeded after gio exited 1")
+		}
+
+		assertMissing(t, log)
+	})
+}

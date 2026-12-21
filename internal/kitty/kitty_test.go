@@ -336,6 +336,7 @@ func TestProbeTerminalNonTTY(t *testing.T) {
 	halfblock := kitty.TerminalCapabilities{
 		Protocol:               kitty.ProtocolHalfblock,
 		SupportsLocalTransport: false,
+		SupportsSHMTransport:   false,
 	}
 
 	for _, tt := range []struct {
@@ -348,7 +349,19 @@ func TestProbeTerminalNonTTY(t *testing.T) {
 		{"auto through passthrough", kitty.ProtocolAuto, kitty.FramingTmuxPassthrough, halfblock},
 		{
 			"kitty", kitty.ProtocolKitty, kitty.FramingDirect,
-			kitty.TerminalCapabilities{Protocol: kitty.ProtocolKitty, SupportsLocalTransport: false},
+			kitty.TerminalCapabilities{
+				Protocol:               kitty.ProtocolKitty,
+				SupportsLocalTransport: true,
+				SupportsSHMTransport:   false,
+			},
+		},
+		{
+			"kitty through passthrough", kitty.ProtocolKitty, kitty.FramingTmuxPassthrough,
+			kitty.TerminalCapabilities{
+				Protocol:               kitty.ProtocolKitty,
+				SupportsLocalTransport: false,
+				SupportsSHMTransport:   false,
+			},
 		},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
@@ -367,6 +380,18 @@ func TestProbeTerminalNonTTY(t *testing.T) {
 
 			requireNoProbeFiles(t)
 		})
+	}
+}
+
+func TestProbeTerminalKeepsFileTransportWithoutSharedMemory(t *testing.T) {
+	clearRemoteEnv(t)
+
+	caps := kitty.ProbeTerminal(-1, kitty.ProtocolKitty, kitty.FramingDirect)
+	if !caps.SupportsLocalTransport || caps.SupportsSHMTransport {
+		t.Fatalf(
+			"got %+v, want SupportsLocalTransport=true and SupportsSHMTransport=false",
+			caps,
+		)
 	}
 }
 

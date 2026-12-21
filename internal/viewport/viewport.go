@@ -108,6 +108,28 @@ func New(imageW int, imageH int, canvasCols int, canvasRows int, cellW int, cell
 	return s
 }
 
+// SetGeometry updates the image and canvas dimensions while preserving the
+// current fit mode, scale (for FitNone), and normalized pan center.
+func (s *State) SetGeometry(
+	imageW int,
+	imageH int,
+	canvasCols int,
+	canvasRows int,
+	cellW int,
+	cellH int,
+) {
+	oldW, oldH := s.ImageW, s.ImageH
+	s.ImageW = imageW
+	s.ImageH = imageH
+
+	if oldW > 0 && oldH > 0 && imageW > 0 && imageH > 0 {
+		s.CenterX = (s.CenterX / float64(oldW)) * float64(imageW)
+		s.CenterY = (s.CenterY / float64(oldH)) * float64(imageH)
+	}
+
+	s.Resize(canvasCols, canvasRows, cellW, cellH)
+}
+
 func (s *State) Resize(canvasCols int, canvasRows int, cellW int, cellH int) {
 	s.CanvasCols = canvasCols
 	s.CanvasRows = canvasRows
@@ -330,7 +352,7 @@ func (s *State) Clamp() {
 		s.Scale = s.FitScale()
 	}
 
-	if s.Scale > maxScale {
+	if s.FitMode == FitNone && s.Scale > maxScale {
 		s.Scale = maxScale
 	}
 

@@ -35,13 +35,24 @@ const (
 )
 
 var (
-	errInvalidColor     = errors.New("invalid color: want #RGB, #RRGGBB, or 0-255")
-	errTerminalOnly     = errors.New(`"terminal" is only allowed for theme.bg`)
-	errNotFinite        = errors.New("must be a finite number")
-	errZoomStepTooSmall = errors.New("must be greater than 1")
-	errNotPositive      = errors.New("must be greater than 0")
-	errBlankOpener      = errors.New("opener command must not be empty")
+	errInvalidColor      = errors.New("invalid color: want #RGB, #RRGGBB, or 0-255")
+	errTerminalOnly      = errors.New(`"terminal" is only allowed for theme.bg`)
+	errNotFinite         = errors.New("must be a finite number")
+	errZoomStepTooSmall  = errors.New("must be greater than 1")
+	errNotPositive       = errors.New("must be greater than 0")
+	errBlankOpener       = errors.New("opener command must not be empty")
+	errUnterminatedQuote = errors.New("unterminated quote in environment list")
+	errEnvCommaSeparator = errors.New(
+		`comma separates items in environment variables; quote (",") or escape (\,) a literal comma`,
+	)
 )
+
+type envListParser struct {
+	buf     strings.Builder
+	quoted  bool
+	inQuote bool
+	escaped bool
+}
 
 type Options struct {
 	Path     string
@@ -221,7 +232,14 @@ func (c *Config) ValidateWith(meta *strata.Metadata) error {
 	check("viewer.fine_pan_step", validatePositive(c.Viewer.FinePanStep))
 
 	if len(c.Actions.Opener) > 0 && strings.TrimSpace(c.Actions.Opener[0]) == "" {
-		check("actions.opener", errBlankOpener)
+		openerErr := errBlankOpener
+		if origin, ok := meta.Where("actions.opener"); ok &&
+			origin.Source == strata.SourceEnv &&
+			strings.Contains(origin.RawValue, ",") {
+			openerErr = fmt.Errorf("%w: %w", errBlankOpener, errEnvCommaSeparator)
+		}
+
+		check("actions.opener", openerErr)
 	}
 
 	check("theme.bg", validateThemeBG(c.Theme.BG))
@@ -402,12 +420,133 @@ func wrapMetaError(meta *strata.Metadata, key string, err error) error {
 	return meta.NewConfigError(key, err) //nolint:wrapcheck // pass-through diagnostic
 }
 
+func applyEnvListOverrides(cfg *Config, rec *strata.Recorder) error {
+	meta := rec.Metadata()
+	if meta == nil {
+		return nil
+	}
+
+	origin, ok := meta.Where("actions.opener")
+	if !ok || origin.Source != strata.SourceEnv {
+		return nil
+	}
+
+	items, err := parseEnvList(origin.RawValue)
+	if err != nil {
+		return wrapMetaError(meta, "actions.opener", err)
+	}
+
+	cfg.Actions.Opener = items
+
+	return nil
+}
+
+func parseEnvList(raw string) ([]string, error) {
+	if strings.TrimSpace(raw) == "" {
+		return []string{}, nil
+	}
+
+	var items []string
+
+	rest := raw
+	for {
+		item, next, hasMore, err := nextEnvListItem(rest)
+		if err != nil {
+			return nil, err
+		}
+
+		items = append(items, item)
+		if !hasMore {
+			return items, nil
+		}
+
+		rest = next
+	}
+}
+
+func nextEnvListItem(raw string) (string, string, bool, error) {
+	var state envListParser
+
+	for i, ch := range raw {
+		if done := state.step(ch); done {
+			return finishEnvListItem(state.buf.String(), state.quoted), raw[i+1:], true, nil
+		}
+	}
+
+	if state.inQuote {
+		return "", "", false, errUnterminatedQuote
+	}
+
+	if state.escaped {
+		state.buf.WriteByte('\\')
+	}
+
+	return finishEnvListItem(state.buf.String(), state.quoted), "", false, nil
+}
+
+func (p *envListParser) step(ch rune) bool {
+	if p.escaped {
+		if ch != ',' && ch != '"' && ch != '\\' {
+			p.buf.WriteByte('\\')
+		}
+
+		p.buf.WriteRune(ch)
+		p.escaped = false
+
+		return false
+	}
+
+	if ch == '\\' {
+		p.escaped = true
+
+		return false
+	}
+
+	if p.inQuote {
+		if ch == '"' {
+			p.inQuote = false
+		} else {
+			p.buf.WriteRune(ch)
+		}
+
+		return false
+	}
+
+	if ch == '"' {
+		if strings.TrimSpace(p.buf.String()) == "" {
+			p.buf.Reset()
+		}
+
+		p.inQuote = true
+		p.quoted = true
+
+		return false
+	}
+
+	if ch == ',' {
+		return true
+	}
+
+	p.buf.WriteRune(ch)
+
+	return false
+}
+
+func finishEnvListItem(item string, quoted bool) string {
+	if quoted {
+		return item
+	}
+
+	return strings.TrimSpace(item)
+}
+
 func strataOptions(opts Options) []strata.Option {
 	strataOpts := []strata.Option{
 		strata.WithAppName(AppName),
 		strata.WithFormats("toml"),
 		strata.WithEnvPrefix(EnvPrefix),
 		strata.WithStrict(),
+		strata.WithContribution[Config](applyEnvListOverrides),
 	}
 
 	if opts.NoConfig {

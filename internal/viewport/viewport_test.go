@@ -593,6 +593,53 @@ func TestFitModeBadgeLabels(t *testing.T) {
 	}
 }
 
+func TestFitModesFillCanvasPastMaxScale(t *testing.T) {
+	t.Run("fit width", func(t *testing.T) {
+		vp := viewport.New(1, 1000, 80, 24, 10, 20)
+		vp.FitWidth()
+
+		if p := vp.Placement(); p.DstCols != 80 {
+			t.Fatalf("FitWidth dstCols = %d, want 80 (scale=%g)", p.DstCols, vp.Scale)
+		}
+	})
+
+	t.Run("fit height", func(t *testing.T) {
+		vp := viewport.New(1000, 1, 80, 24, 10, 20)
+		vp.FitHeight()
+
+		if p := vp.Placement(); p.DstRows != 24 {
+			t.Fatalf("FitHeight dstRows = %d, want 24 (scale=%g)", p.DstRows, vp.Scale)
+		}
+	})
+
+	t.Run("fit contain", func(t *testing.T) {
+		vp := viewport.New(8, 8, 80, 24, 10, 20)
+		if vp.Scale != 60 {
+			t.Fatalf("Fit scale = %g, want 60", vp.Scale)
+		}
+
+		if p := vp.Placement(); p.DstRows != 24 {
+			t.Fatalf("Fit dstRows = %d, want 24", p.DstRows)
+		}
+	})
+}
+
+func TestSetGeometryPreservesManualZoomAndNormalizedCenter(t *testing.T) {
+	vp := viewport.New(40, 200, 80, 30, 10, 20)
+	vp.SetNative()
+	vp.SetGeometry(200, 40, 80, 30, 10, 20)
+
+	assertFitMode(t, vp, viewport.FitNone)
+
+	if vp.ZoomPercent() != 100 {
+		t.Fatalf("ZoomPercent() = %d, want 100", vp.ZoomPercent())
+	}
+
+	if vp.CenterX != 100 || vp.CenterY != 20 {
+		t.Fatalf("center = (%g,%g), want (100,20)", vp.CenterX, vp.CenterY)
+	}
+}
+
 func assertFitMode(t *testing.T, vp viewport.State, want viewport.FitMode) {
 	t.Helper()
 

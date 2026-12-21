@@ -143,7 +143,11 @@ func inspectPNGFile(r io.ReaderAt, size int64) (pngHeader, pngMetadata, bool) {
 
 	// The decoder stops at the first pixel chunk header without reading on.
 	cfg, err := png.DecodeConfig(bytes.NewReader(append(scan.configData, pngIDATHeader...)))
-	if err != nil || checkDimensions(cfg.Width, cfg.Height) != nil {
+	if err != nil {
+		return pngHeader{}, pngMetadata{}, false
+	}
+
+	if _, err := frameLimit(cfg.Width, cfg.Height, 1); err != nil {
 		return pngHeader{}, pngMetadata{}, false
 	}
 

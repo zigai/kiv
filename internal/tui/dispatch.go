@@ -303,17 +303,13 @@ func (v *viewer) dispatchMarking(action keymap.Action) tea.Cmd {
 	case keymap.ActionToggleMark:
 		return v.toggleMark()
 	case keymap.ActionMark:
-		v.setMark(true)
+		return v.setMark(true)
 	case keymap.ActionUnmark:
-		v.setMark(false)
+		return v.setMark(false)
 	case keymap.ActionMarkAndNext:
-		v.setMark(true)
-
-		return v.stepImage(1)
+		return tea.Batch(v.setMark(true), v.stepImage(1))
 	case keymap.ActionUnmarkAndNext:
-		v.setMark(false)
-
-		return v.stepImage(1)
+		return tea.Batch(v.setMark(false), v.stepImage(1))
 	case keymap.ActionMarkAll:
 		v.markAll()
 	case keymap.ActionUnmarkAll:
@@ -437,7 +433,7 @@ func (v *viewer) dispatchPicker(action keymap.Action) tea.Cmd {
 			return v.closeOverlay()
 		}
 	case keymap.ActionPickerToggleMark:
-		v.toggleMarkOfMatch()
+		return v.toggleMarkOfMatch()
 	case keymap.ActionPickerEraseChar:
 		v.picker.eraseRune()
 	case keymap.ActionPickerEraseWord:

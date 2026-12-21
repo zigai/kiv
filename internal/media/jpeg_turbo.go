@@ -88,7 +88,7 @@ func (tj *turboJPEGAPI) decode(data []byte) (picture, error) {
 	}
 
 	w, h := int(width), int(height)
-	if err := checkDimensions(w, h); err != nil {
+	if _, err := frameLimit(w, h, 1); err != nil {
 		return picture{}, err
 	}
 

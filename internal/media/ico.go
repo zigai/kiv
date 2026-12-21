@@ -77,6 +77,15 @@ func decodeICO(data []byte) (image.Image, error) {
 
 	content := data[entry.offset:][:entry.size]
 	if bytes.HasPrefix(content, pngSignature) {
+		cfg, err := png.DecodeConfig(bytes.NewReader(content))
+		if err != nil {
+			return nil, fmt.Errorf("decode ico png header: %w", err)
+		}
+
+		if _, err := frameLimit(cfg.Width, cfg.Height, 1); err != nil {
+			return nil, err
+		}
+
 		img, err := png.Decode(bytes.NewReader(content))
 		if err != nil {
 			return nil, fmt.Errorf("decode ico png: %w", err)
@@ -220,6 +229,10 @@ func parseDIBLayout(data []byte, size int64) (dibLayout, error) {
 
 	if width <= 0 || height <= 0 || width > icoMaxDimension || height > icoMaxDimension {
 		return dibLayout{}, fmt.Errorf("%w: bitmap size %dx%d", errICO, width, height)
+	}
+
+	if _, err := frameLimit(width, height, 1); err != nil {
+		return dibLayout{}, err
 	}
 
 	if !slices.Contains([]int{bpp1, bpp4, bpp8, bpp16, bpp24, bpp32}, bpp) {

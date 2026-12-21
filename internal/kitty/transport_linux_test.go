@@ -325,14 +325,19 @@ func TestProbeTerminalAutoAsksOnce(t *testing.T) {
 		{
 			"kitty with shared memory",
 			"\x1b_Gi=31;OK\x1b\\\x1b_Gi=32;OK\x1b\\\x1b[?62;c",
-			kitty.TerminalCapabilities{Protocol: kitty.ProtocolKitty, SupportsLocalTransport: true},
+			kitty.TerminalCapabilities{
+				Protocol:               kitty.ProtocolKitty,
+				SupportsLocalTransport: true,
+				SupportsSHMTransport:   true,
+			},
 		},
 		{
 			"kitty without shared memory",
 			"\x1b_Gi=31;OK\x1b\\\x1b_Gi=32;EBADF:missing\x1b\\\x1b[?62;c",
 			kitty.TerminalCapabilities{
 				Protocol:               kitty.ProtocolKitty,
-				SupportsLocalTransport: false,
+				SupportsLocalTransport: true,
+				SupportsSHMTransport:   false,
 			},
 		},
 		{
@@ -341,6 +346,7 @@ func TestProbeTerminalAutoAsksOnce(t *testing.T) {
 			kitty.TerminalCapabilities{
 				Protocol:               kitty.ProtocolHalfblock,
 				SupportsLocalTransport: false,
+				SupportsSHMTransport:   false,
 			},
 		},
 	}
@@ -386,7 +392,8 @@ func TestProbeTerminalKittyProbesOnlyLocalTransport(t *testing.T) {
 			got := kitty.ProbeTerminal(int(terminal.Fd()), kitty.ProtocolKitty, kitty.FramingDirect)
 			want := kitty.TerminalCapabilities{
 				Protocol:               kitty.ProtocolKitty,
-				SupportsLocalTransport: tt.want,
+				SupportsLocalTransport: true,
+				SupportsSHMTransport:   tt.want,
 			}
 
 			if got != want {
@@ -406,6 +413,7 @@ func TestProbeTerminalSkipsQuery(t *testing.T) {
 	kittyCaps := kitty.TerminalCapabilities{
 		Protocol:               kitty.ProtocolKitty,
 		SupportsLocalTransport: false,
+		SupportsSHMTransport:   false,
 	}
 
 	tests := []struct {
@@ -423,6 +431,7 @@ func TestProbeTerminalSkipsQuery(t *testing.T) {
 			kitty.TerminalCapabilities{
 				Protocol:               kitty.ProtocolHalfblock,
 				SupportsLocalTransport: false,
+				SupportsSHMTransport:   false,
 			},
 		},
 		{

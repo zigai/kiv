@@ -512,8 +512,8 @@ func TestRenderReportsCorruptPixelsFoundLate(t *testing.T) {
 		t.Fatal("expected render error")
 	}
 
-	if size := img.FrameImage(0).Bounds().Size(); size != image.Pt(3, 2) {
-		t.Fatalf("frame size = %v, want 3x2", size)
+	if size := img.FrameImage(0).Bounds().Size(); size != image.Pt(1, 1) {
+		t.Fatalf("frame size = %v, want 1x1 transparent fallback", size)
 	}
 }
 

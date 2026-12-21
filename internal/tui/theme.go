@@ -174,16 +174,26 @@ func centerOffset(outer int, inner int) int {
 
 // fitLine pads or cuts a styled line to exactly width cells.
 func fitLine(line string, width int, fill lipgloss.Style) string {
-	current := lipgloss.Width(line)
-
-	switch {
-	case current > width:
-		return fitLine(lipgloss.NewStyle().MaxWidth(width).Render(line), width, fill)
-	case current < width:
-		return line + fill.Render(strings.Repeat(" ", width-current))
-	default:
-		return line
+	if width <= 0 {
+		return ""
 	}
+
+	current := lipgloss.Width(line)
+	if current > width {
+		line = lipgloss.NewStyle().MaxWidth(width).Render(line)
+		current = lipgloss.Width(line)
+
+		if current > width {
+			line = ""
+			current = 0
+		}
+	}
+
+	if current < width {
+		return line + fill.Render(strings.Repeat(" ", width-current))
+	}
+
+	return line
 }
 
 func compactPath(path string, home string) string {

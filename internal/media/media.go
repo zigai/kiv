@@ -20,6 +20,8 @@ var (
 	ErrNoImages    = errors.New("no supported images found")
 	ErrUnsupported = errors.New("unsupported image format")
 	ErrInvalidSize = errors.New("invalid thumbnail size")
+
+	errNotRegularFile = errors.New("not a regular file")
 )
 
 // Image holds a decoded, auto-oriented image ready for Kitty graphics upload.
@@ -122,30 +124,24 @@ func LoadWithOptions(ctx context.Context, path string, opts LoadOptions) (*Image
 		return nil, fmt.Errorf("load %q: %w", path, err)
 	}
 
-	f, err := os.Open(path)
+	f, info, err := openRegularFile(path)
 	if err != nil {
-		return nil, fmt.Errorf("read %q: %w", path, err)
+		return nil, err
 	}
 	defer func() { _ = f.Close() }()
 
-	info, err := f.Stat()
-	if err != nil {
-		return nil, fmt.Errorf("stat %q: %w", path, err)
-	}
-
-	if opts.LazyFilePNG && info.Mode().IsRegular() && info.Size() >= minPNGFileSize {
+	if opts.LazyFilePNG && info.Size() >= minPNGFileSize {
 		if img, ok := lazyPNGFile(f, path, info); ok {
 			return img, nil
 		}
 	}
 
-	// The size is a hint: the file may change, and special files report none.
-	buf := bytes.NewBuffer(make([]byte, 0, max(info.Size(), 0)+bytes.MinRead))
-	if _, err := buf.ReadFrom(f); err != nil {
-		return nil, fmt.Errorf("read %q: %w", path, err)
+	data, err := readOpenFile(f, path, info.Size())
+	if err != nil {
+		return nil, err
 	}
 
-	src, err := fileSource(path, buf.Bytes())
+	src, err := fileSource(path, data)
 	if err != nil {
 		return nil, err
 	}
@@ -211,12 +207,62 @@ func ThumbnailBytes(ctx context.Context, data []byte, maxDimension int) (int, in
 }
 
 func readSource(path string) (source, error) {
-	data, err := os.ReadFile(path)
+	data, err := readRegularFile(path)
 	if err != nil {
-		return source{}, fmt.Errorf("read %q: %w", path, err)
+		return source{}, err
 	}
 
 	return fileSource(path, data)
+}
+
+func openRegularFile(path string) (*os.File, fs.FileInfo, error) {
+	info, err := os.Stat(path)
+	if err != nil {
+		return nil, nil, fmt.Errorf("read %q: %w", path, err)
+	}
+
+	if !info.Mode().IsRegular() {
+		return nil, nil, fmt.Errorf("read %q: %w", path, errNotRegularFile)
+	}
+
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, nil, fmt.Errorf("read %q: %w", path, err)
+	}
+
+	fInfo, err := f.Stat()
+	if err != nil {
+		_ = f.Close()
+
+		return nil, nil, fmt.Errorf("stat %q: %w", path, err)
+	}
+
+	if !fInfo.Mode().IsRegular() {
+		_ = f.Close()
+
+		return nil, nil, fmt.Errorf("read %q: %w", path, errNotRegularFile)
+	}
+
+	return f, fInfo, nil
+}
+
+func readOpenFile(f *os.File, path string, sizeHint int64) ([]byte, error) {
+	buf := bytes.NewBuffer(make([]byte, 0, max(sizeHint, 0)+bytes.MinRead))
+	if _, err := buf.ReadFrom(f); err != nil {
+		return nil, fmt.Errorf("read %q: %w", path, err)
+	}
+
+	return buf.Bytes(), nil
+}
+
+func readRegularFile(path string) ([]byte, error) {
+	f, info, err := openRegularFile(path)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = f.Close() }()
+
+	return readOpenFile(f, path, info.Size())
 }
 
 func fileSource(path string, data []byte) (source, error) {
@@ -279,6 +325,10 @@ func (s source) lazyPNG(displayPath string) (*Image, bool) {
 	// Damaged or unusual files get a full decode, so errors still surface here.
 	info, meta, ok := inspectPNG(s.data)
 	if !ok {
+		return nil, false
+	}
+
+	if _, err := frameLimit(info.width, info.height, 1); err != nil {
 		return nil, false
 	}
 
@@ -345,12 +395,7 @@ func lazyPNGFile(f *os.File, path string, info fs.FileInfo) (*Image, bool) {
 		decodeAnimFrame: nil,
 		closeFn:         nil,
 		loadPNG: sync.OnceValues(func() ([]byte, error) {
-			data, err := os.ReadFile(absPath)
-			if err != nil {
-				return nil, fmt.Errorf("read %q: %w", path, err)
-			}
-
-			return data, nil
+			return readRegularFile(absPath)
 		}),
 		mu: sync.Mutex{},
 	}

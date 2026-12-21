@@ -338,6 +338,12 @@ func decodeLibAVIF(data []byte, maxFrames int) (picture, bool, error) {
 		api.rwDataFree(&raw)
 	}
 
+	if _, err := frameLimit(int(dec.image.width), int(dec.image.height), 1); err != nil {
+		cleanup()
+
+		return picture{}, true, err
+	}
+
 	if res := api.decoderNthImage(dec, 0); res != avifResultOK {
 		cleanup()
 
@@ -510,7 +516,7 @@ func (a *libavifAPI) buildStreamPicture(
 
 func (a *libavifAPI) convertImage(img *cAVIFImage, threads int32) (*image.NRGBA, error) {
 	w, h := int(img.width), int(img.height)
-	if err := checkDimensions(w, h); err != nil {
+	if _, err := frameLimit(w, h, 1); err != nil {
 		return nil, err
 	}
 

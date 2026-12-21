@@ -18,6 +18,8 @@ import (
 	"testing"
 	"time"
 
+	"golang.org/x/sys/unix"
+
 	"github.com/zigai/kiv/internal/media"
 )
 
@@ -1416,5 +1418,185 @@ func TestListDirectoryErrors(t *testing.T) {
 		context.Canceled,
 	) {
 		t.Errorf("canceled ListDirectory error = %v, want context.Canceled", err)
+	}
+}
+
+func TestEmptyPathRejected(t *testing.T) {
+	dir := t.TempDir()
+	writePNG(t, filepath.Join(dir, "a.png"), 2, 2)
+	t.Chdir(dir)
+
+	if _, _, err := media.ResolvePath(""); err == nil {
+		t.Fatal("ResolvePath(\"\") succeeded, want error")
+	}
+
+	for _, includeSiblings := range []bool{false, true} {
+		paths, _, err := media.Discover(
+			t.Context(),
+			[]string{""},
+			media.DiscoverOptions{IncludeSiblings: includeSiblings},
+		)
+		if err == nil {
+			t.Fatalf("Discover([\"\"], IncludeSiblings=%v) = %v, nil error", includeSiblings, paths)
+		}
+	}
+
+	if paths, _, err := media.Discover(
+		t.Context(),
+		[]string{"", "a.png"},
+		media.DiscoverOptions{},
+	); err == nil {
+		t.Fatalf("Discover([\"\", a.png]) = %v, nil error", paths)
+	}
+}
+
+func TestDiscoverSkipsSymlinkToDirBrokenLinksAndFIFOs(t *testing.T) {
+	dir := t.TempDir()
+	realDir := t.TempDir()
+	writePNG(t, filepath.Join(realDir, "inside.png"), 2, 2)
+
+	if err := os.Symlink(realDir, filepath.Join(dir, "dirlink.png")); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := os.Symlink(
+		filepath.Join(dir, "missing.png"),
+		filepath.Join(dir, "broken.png"),
+	); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := unix.Mkfifo(filepath.Join(dir, "pipe.png"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, recursive := range []bool{false, true} {
+		paths, _, err := media.Discover(
+			t.Context(),
+			[]string{dir},
+			media.DiscoverOptions{Recursive: recursive},
+		)
+		if !errors.Is(err, media.ErrNoImages) {
+			t.Fatalf("Discover(recursive=%v) = %v, %v; want ErrNoImages", recursive, paths, err)
+		}
+	}
+
+	validTarget := filepath.Join(realDir, "inside.png")
+
+	validLink := filepath.Join(dir, "valid.png")
+	if err := os.Symlink(validTarget, validLink); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, recursive := range []bool{false, true} {
+		paths, _, err := media.Discover(
+			t.Context(),
+			[]string{dir},
+			media.DiscoverOptions{Recursive: recursive},
+		)
+		if err != nil || !slices.Equal(paths, []string{validLink}) {
+			t.Fatalf(
+				"Discover(recursive=%v) with valid symlink = %v, %v; want [%s]",
+				recursive,
+				paths,
+				err,
+				validLink,
+			)
+		}
+	}
+}
+
+func TestLoadThumbnailDimensionsRejectNonRegularFiles(t *testing.T) {
+	fifo := filepath.Join(t.TempDir(), "pipe.png")
+	if err := unix.Mkfifo(fifo, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, path := range []string{fifo, "/dev/zero"} {
+		if _, err := media.Load(t.Context(), path); err == nil ||
+			!strings.Contains(err.Error(), "not a regular file") {
+			t.Errorf("Load(%q) error = %v, want not a regular file", path, err)
+		}
+
+		if _, _, _, err := media.Thumbnail(t.Context(), path, 64); err == nil ||
+			!strings.Contains(err.Error(), "not a regular file") {
+			t.Errorf("Thumbnail(%q) error = %v, want not a regular file", path, err)
+		}
+
+		if _, _, err := media.Dimensions(t.Context(), path); err == nil ||
+			!strings.Contains(err.Error(), "not a regular file") {
+			t.Errorf("Dimensions(%q) error = %v, want not a regular file", path, err)
+		}
+	}
+}
+
+func TestFrameImageFailureDoesNotAllocateDeclaredDimensions(t *testing.T) {
+	// Build a minimal valid 1x1 PNG, then rewrite IHDR to 6000x6000 with corrupt IDAT.
+	path := filepath.Join(t.TempDir(), "forged.png")
+	raw := writePNG(t, path, 1, 1)
+
+	ihdrPayload := bytes.Clone(raw[8+4+4 : 8+4+4+13])
+	binary.BigEndian.PutUint32(ihdrPayload[0:4], 6000)
+	binary.BigEndian.PutUint32(ihdrPayload[4:8], 6000)
+	forged := slices.Concat(
+		raw[:8],
+		pngChunk("IHDR", ihdrPayload),
+		pngChunk("IDAT", []byte{0x78, 0x9c, 0x00}),
+		pngChunk("IEND", nil),
+	)
+	writeFile(t, path, forged)
+
+	img := loadLazy(t, path)
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+
+	frame := img.FrameImage(0)
+
+	runtime.ReadMemStats(&after)
+
+	if frame.Bounds().Dx() != 1 || frame.Bounds().Dy() != 1 {
+		t.Fatalf("fallback frame = %v, want 1x1", frame.Bounds())
+	}
+
+	if used := after.TotalAlloc - before.TotalAlloc; used > 4<<20 {
+		t.Fatalf("failed FrameImage allocated %d MiB", used>>20)
+	}
+}
+
+func TestOverBudgetStillImageRejectedBeforeDecode(t *testing.T) {
+	// Minimal PNG with IHDR declaring 12000x12000 (> 512 MiB) and tiny IDAT.
+	raw := writePNG(t, filepath.Join(t.TempDir(), "small.png"), 1, 1)
+	ihdrPayload := bytes.Clone(raw[8+4+4 : 8+4+4+13])
+	binary.BigEndian.PutUint32(ihdrPayload[0:4], 12000)
+	binary.BigEndian.PutUint32(ihdrPayload[4:8], 12000)
+	forged := slices.Concat(
+		raw[:8],
+		pngChunk("IHDR", ihdrPayload),
+		pngChunk("IDAT", []byte{0x78, 0x9c, 0x00}),
+		pngChunk("IEND", nil),
+	)
+
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+
+	if _, err := media.LoadBytes(
+		t.Context(),
+		"huge.png",
+		forged,
+	); !errors.Is(
+		err,
+		media.ErrUnsupported,
+	) {
+		t.Fatalf("LoadBytes(12000x12000) error = %v, want ErrUnsupported", err)
+	}
+
+	runtime.ReadMemStats(&after)
+
+	if used := after.TotalAlloc - before.TotalAlloc; used > 4<<20 {
+		t.Fatalf("over-budget PNG allocated %d MiB before rejection", used>>20)
 	}
 }

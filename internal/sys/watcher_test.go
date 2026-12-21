@@ -197,3 +197,33 @@ func TestWatcherCloseIsIdempotent(t *testing.T) {
 		t.Errorf("SetTarget after Close = %v, want ErrWatcherClosed", err)
 	}
 }
+
+func TestWatcherReportsRemove(t *testing.T) {
+	target := filepath.Join(t.TempDir(), "image.png")
+	writeFile(t, target, "old")
+	watcher := openTestWatcher(t, testDebounce, target)
+
+	if err := os.Remove(target); err != nil {
+		t.Fatalf("remove: %v", err)
+	}
+
+	expectEvent(t, watcher, target)
+}
+
+func TestWatcherFollowsSymlinkTarget(t *testing.T) {
+	targetDir := t.TempDir()
+	linkDir := t.TempDir()
+	target := filepath.Join(targetDir, "out.png")
+	link := filepath.Join(linkDir, "render.png")
+
+	writeFile(t, target, "one")
+
+	if err := os.Symlink(target, link); err != nil {
+		t.Fatalf("symlink: %v", err)
+	}
+
+	watcher := openTestWatcher(t, testDebounce, link)
+
+	writeFile(t, target, "two")
+	expectEvent(t, watcher, link)
+}

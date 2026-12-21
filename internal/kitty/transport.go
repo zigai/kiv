@@ -8,7 +8,6 @@ import (
 	"image"
 	"os"
 	"path/filepath"
-	"runtime"
 
 	"golang.org/x/sys/unix"
 )
@@ -42,7 +41,7 @@ type PublishedSHM struct {
 }
 
 // SupportsLocalTransport reports whether the environment allows the terminal to
-// share files and memory with this process. It does not query the terminal; use
+// read files written by this process. It does not query the terminal; use
 // [ProbeTerminal] to confirm before relying on [UploadFile] or
 // [PrepareSHMRGBA].
 func SupportsLocalTransport(framing Framing) bool {
@@ -56,7 +55,7 @@ func SupportsLocalTransport(framing Framing) bool {
 		}
 	}
 
-	return runtime.GOOS != "linux" || shmDirWritable()
+	return true
 }
 
 // UploadFile returns a sequence that makes the terminal read the PNG at absPath
@@ -152,7 +151,7 @@ func (p *PreparedSHM) Close() error {
 	return nil
 }
 
-func probeLocalTransport(fd int) bool {
+func probeSHMTransport(fd int) bool {
 	name, err := createSHMProbe()
 	if err != nil {
 		return false

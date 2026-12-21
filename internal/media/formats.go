@@ -217,6 +217,15 @@ func (s source) decodeUnoriented(ctx context.Context, maxFrames int) (picture, e
 		}
 	}
 
+	cfg, _, err := image.DecodeConfig(bytes.NewReader(s.data))
+	if err != nil {
+		return picture{}, fmt.Errorf("decode header: %w", err)
+	}
+
+	if _, err := frameLimit(cfg.Width, cfg.Height, 1); err != nil {
+		return picture{}, err
+	}
+
 	img, _, err := image.Decode(bytes.NewReader(s.data))
 	if err != nil {
 		return picture{}, fmt.Errorf("decode pixels: %w", err)
@@ -250,6 +259,15 @@ func (s source) decodeAVIF(ctx context.Context, maxFrames int) (picture, error) 
 }
 
 func decodeStdJPEG(data []byte) (picture, error) {
+	cfg, err := jpeg.DecodeConfig(bytes.NewReader(data))
+	if err != nil {
+		return picture{}, fmt.Errorf("decode header: %w", err)
+	}
+
+	if _, err := frameLimit(cfg.Width, cfg.Height, 1); err != nil {
+		return picture{}, err
+	}
+
 	img, err := jpeg.Decode(bytes.NewReader(data))
 	if err != nil {
 		return picture{}, fmt.Errorf("decode pixels: %w", err)

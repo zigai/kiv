@@ -223,6 +223,7 @@ func (v *viewer) display(img *media.Image) tea.Cmd {
 		v.vp.SetNative()
 	}
 
+	v.startNative = false
 	v.pendingSync = nil
 
 	var cmds []tea.Cmd

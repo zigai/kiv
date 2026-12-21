@@ -692,6 +692,53 @@ func TestFooterTrashConfirmationTruncatesName(t *testing.T) {
 	}
 }
 
+func TestFooterNarrowWidthDoesNotSliceTokens(t *testing.T) {
+	t.Run("drops overflowing right token", func(t *testing.T) {
+		spec := footerSpec{
+			width:       2,
+			offsetX:     footerTestOffset,
+			currentPath: "/home/user/a.png",
+			hasImage:    true,
+			imageW:      200,
+			imageH:      200,
+			zoomPercent: 20,
+		}
+		layout := renderFooterLayout(spec, footerTestStyles())
+		plain := cellText(requireFooterLayout(t, spec, layout))
+
+		if strings.Contains(plain, "20") && !strings.Contains(plain, "20%") {
+			t.Fatalf("footer sliced zoom token: %q", plain)
+		}
+	})
+
+	t.Run("narrow trash prompt preserves keys", func(t *testing.T) {
+		for _, tc := range []struct {
+			width int
+			want  string
+		}{
+			{width: 12, want: "very…? [y/n]"},
+			{width: 8, want: "…? [y/n]"},
+			{width: 7, want: "? [y/n]"},
+			{width: 5, want: "[y/n]"},
+			{width: 3, want: "   "},
+		} {
+			spec := footerSpec{
+				width:       tc.width,
+				offsetX:     footerTestOffset,
+				trashTarget: "/home/user/very-long-name.png",
+				trashAccept: "y",
+				trashCancel: "n",
+			}
+			layout := renderFooterLayout(spec, footerTestStyles())
+			plain := cellText(requireFooterLayout(t, spec, layout))
+
+			if plain != tc.want {
+				t.Fatalf("width %d: prompt = %q, want %q", tc.width, plain, tc.want)
+			}
+		}
+	})
+}
+
 func TestFooterHoverUnderlinesOnlyHoveredSegment(t *testing.T) {
 	deep := fullFooterSpec(140)
 	deep.currentPath = footerTestDemo

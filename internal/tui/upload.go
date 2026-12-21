@@ -45,6 +45,7 @@ type frameEncodedMsg struct {
 type frameEncoder struct {
 	framing            kitty.Framing
 	localTransport     bool
+	shmTransport       bool
 	maxUploadDimension int
 	maxUploadBytes     int64
 	shared             *sharedPixels
@@ -57,13 +58,13 @@ func (e frameEncoder) encode(target encodeTarget, id uint32) (frameUpload, error
 	fitsDirect := (limits.MaxDimension <= 0 || max(w, h) <= limits.MaxDimension) &&
 		(limits.MaxBytes <= 0 || int64(w)*int64(h) <= limits.MaxBytes/4)
 
-	if e.localTransport {
-		if fitsDirect {
-			if path, ok := readablePNG(img, key); ok {
-				return frameUpload{seq: kitty.UploadFile(id, path), width: w, height: h}, nil
-			}
+	if e.localTransport && fitsDirect {
+		if path, ok := readablePNG(img, key); ok {
+			return frameUpload{seq: kitty.UploadFile(id, path), width: w, height: h}, nil
 		}
+	}
 
+	if e.shmTransport {
 		pixels := img.RenderImageCapped(key.frame, key.transform, key.bg, limits)
 		size := pixels.Bounds().Size()
 

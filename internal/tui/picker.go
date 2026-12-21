@@ -127,20 +127,36 @@ func (v *viewer) acceptPickKeepOpen() tea.Cmd {
 	return v.jumpTo(v.picker.matches[v.picker.cursor])
 }
 
-func (v *viewer) toggleMarkOfMatch() {
+func (v *viewer) toggleMarkOfMatch() tea.Cmd {
 	if len(v.picker.matches) > 0 {
-		v.toggleMarkOf(v.paths[v.picker.matches[v.picker.cursor]])
+		return v.toggleMarkOf(v.paths[v.picker.matches[v.picker.cursor]])
 	}
+
+	return nil
 }
 
 func (v *viewer) pickerPageRows() int {
-	hints := v.pickerHints(len(v.paths), pickerInnerWidth(v.canvasCols()))
+	hints := v.pickerVisibleHints(v.canvasRows(), pickerInnerWidth(v.canvasCols()))
 
-	return v.pickerListRows(v.canvasRows(), 1+len(hints))
+	return max(v.pickerListRows(v.canvasRows(), 1+len(hints)), 1)
+}
+
+func (v *viewer) pickerVisibleHints(rows int, inner int) []string {
+	remaining := max(rows-cardBorderRows-1, 0)
+	if remaining <= 1 {
+		return nil
+	}
+
+	hints := v.pickerHints(len(v.paths), inner)
+	if hintBudget := remaining - 1; hintBudget < len(hints) {
+		return hints[:hintBudget]
+	}
+
+	return hints
 }
 
 func (v *viewer) pickerListRows(rows int, headerRows int) int {
-	return min(len(v.paths), pickerMaxRows, max(rows-cardBorderRows-headerRows, 1))
+	return min(max(len(v.paths), 1), pickerMaxRows, max(rows-cardBorderRows-headerRows, 0))
 }
 
 func pickerInnerWidth(cols int) int {
@@ -162,13 +178,17 @@ func (v *viewer) pickerCard(cols int, rows int) pickerCard {
 	content := make([]string, 0, 1+len(v.paths))
 	content = append(content, fitLine(prompt+query+cursor, inner, v.styles.base))
 
-	for _, hint := range v.pickerHints(len(v.paths), inner) {
+	for _, hint := range v.pickerVisibleHints(rows, inner) {
 		content = append(content, v.styles.dim.Render(hint))
 	}
 
 	headerRows := len(content)
 	listRows := v.pickerListRows(rows, headerRows)
-	content = append(content, v.renderMatches(listRows, inner)...)
+
+	if listRows > 0 {
+		content = append(content, v.renderMatches(listRows, inner)...)
+	}
+
 	card, rect := v.cardBox(content, maxLineWidth(content), cols, rows)
 
 	return pickerCard{

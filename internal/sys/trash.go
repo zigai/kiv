@@ -73,20 +73,44 @@ func existingAbsPath(path string) (string, error) {
 }
 
 func trashFreeDesktop(ctx context.Context, absPath string) error {
-	if gio, err := exec.LookPath("gio"); err == nil {
-		return runTrashTool(ctx, gio, "trash", "--", absPath)
-	}
+	var toolErr error
 
-	if trashPut, err := exec.LookPath("trash-put"); err == nil {
-		return runTrashTool(ctx, trashPut, "--", absPath)
+	for _, tool := range []struct {
+		name string
+		args []string
+	}{
+		{name: "gio", args: []string{"trash", "--", absPath}},
+		{name: "trash-put", args: []string{"--", absPath}},
+	} {
+		bin, err := exec.LookPath(tool.name)
+		if err != nil {
+			continue
+		}
+
+		toolErr = runTrashTool(ctx, bin, tool.args...)
+		if toolErr == nil {
+			return nil
+		}
+
+		if ctx.Err() != nil {
+			return toolErr
+		}
+
+		if _, statErr := os.Lstat(absPath); errors.Is(statErr, os.ErrNotExist) {
+			return toolErr
+		}
 	}
 
 	trashRoot, err := defaultTrashRoot()
 	if err != nil {
-		return err
+		return errors.Join(toolErr, err)
 	}
 
-	return TrashXDG(absPath, trashRoot)
+	if err := TrashXDG(absPath, trashRoot); err != nil {
+		return errors.Join(toolErr, err)
+	}
+
+	return nil
 }
 
 func runTrashTool(ctx context.Context, bin string, args ...string) error {

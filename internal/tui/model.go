@@ -62,7 +62,8 @@ type Options struct {
 	Protocol           kitty.Protocol // ProtocolAuto selects ProtocolKitty
 	ProtocolFallback   bool           // detection found no Kitty graphics support
 	Framing            kitty.Framing
-	LocalTransport     bool  // the terminal can read this machine's files and shared memory
+	LocalTransport     bool  // the terminal can read local files directly
+	SHMTransport       bool  // the terminal can read shared memory objects
 	MaxUploadDimension int   // cap uploaded width and height in pixels; 0 uses kitty.MaxImageDimension
 	MaxUploadBytes     int64 // cap uploaded image pixel/PNG budget when > 0 (e.g. tmux image-size-limit)
 	CellW              int
@@ -348,6 +349,7 @@ func NewModel(ctx context.Context, opts Options) Model {
 		encoder: frameEncoder{
 			framing:            opts.Framing,
 			localTransport:     opts.LocalTransport,
+			shmTransport:       opts.SHMTransport,
 			maxUploadDimension: maxUploadDimension,
 			maxUploadBytes:     opts.MaxUploadBytes,
 			shared:             &sharedPixels{paths: make(map[string]struct{})},

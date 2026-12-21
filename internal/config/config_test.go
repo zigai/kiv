@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/zigai/strata"
+	"golang.org/x/sys/unix"
 
 	"github.com/zigai/kiv/internal/config"
 	"github.com/zigai/kiv/internal/keymap"
@@ -656,6 +657,98 @@ func TestLoadRejectsMissingExplicitPath(t *testing.T) {
 	if err == nil {
 		t.Fatal("Load() succeeded for missing explicit path, want error")
 	}
+}
+
+func TestLoadRejectsFIFOWithoutBlocking(t *testing.T) {
+	isolateXDG(t)
+
+	fifo := filepath.Join(t.TempDir(), "cfg.toml")
+	if err := unix.Mkfifo(fifo, 0o600); err != nil {
+		t.Fatalf("mkfifo: %v", err)
+	}
+
+	_, err := config.Load(config.Options{Path: fifo})
+	if !errors.Is(err, strata.ErrPathNotRegular) {
+		t.Fatalf("Load(FIFO) error = %v, want strata.ErrPathNotRegular", err)
+	}
+}
+
+func TestRelativeXDGConfigPathsAreIgnored(t *testing.T) {
+	root := t.TempDir()
+	home := filepath.Join(root, "home")
+	relHome := filepath.Join(root, "rel-home")
+	relDirs := filepath.Join(root, "rel-dirs")
+
+	writeConfig(
+		t,
+		filepath.Join(home, ".config", "kiv", "config.toml"),
+		"[viewer]\nborderless = true\n",
+	)
+	writeConfig(t, filepath.Join(relHome, "kiv", "config.toml"), "[viewer]\nborderless = false\n")
+	writeConfig(t, filepath.Join(relDirs, "kiv", "config.toml"), "[viewer]\nborderless = false\n")
+
+	t.Chdir(root)
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CONFIG_HOME", "rel-home")
+	t.Setenv("XDG_CONFIG_DIRS", "rel-dirs")
+
+	cfg, err := config.Load(config.Options{})
+	if err != nil {
+		t.Fatalf("Load() error = %v", err)
+	}
+
+	if !cfg.Viewer.Borderless {
+		t.Fatal("relative XDG_CONFIG_HOME/XDG_CONFIG_DIRS overrode $HOME/.config")
+	}
+
+	initPath, err := config.Init(config.Options{})
+	if !errors.Is(err, strata.ErrFileExists) {
+		t.Fatalf(
+			"Init() with existing $HOME config error = %v, want ErrFileExists (path=%q)",
+			err,
+			initPath,
+		)
+	}
+}
+
+func TestEnvListCommaAndQuoting(t *testing.T) {
+	t.Run("quoted and escaped commas in opener", func(t *testing.T) {
+		isolateXDG(t)
+		t.Setenv("KIV_ACTIONS_OPENER", `my-open,--opt="a,b",x\,y`)
+
+		cfg, err := config.Load(config.Options{NoConfig: true})
+		if err != nil {
+			t.Fatalf("Load() error = %v", err)
+		}
+
+		want := []string{"my-open", "--opt=a,b", "x,y"}
+		if !slices.Equal(cfg.Actions.Opener, want) {
+			t.Fatalf("actions.opener = %q, want %q", cfg.Actions.Opener, want)
+		}
+	})
+
+	t.Run("bare comma explains separator rule", func(t *testing.T) {
+		isolateXDG(t)
+		t.Setenv("KIV_ACTIONS_OPENER", ",")
+
+		_, err := config.Load(config.Options{NoConfig: true})
+		if err == nil {
+			t.Fatal("Load() succeeded for bare comma, want error")
+		}
+
+		if !strings.Contains(err.Error(), "comma separates items") {
+			t.Fatalf("error = %q, want separator explanation", err.Error())
+		}
+	})
+
+	t.Run("unterminated quote fails", func(t *testing.T) {
+		isolateXDG(t)
+		t.Setenv("KIV_ACTIONS_OPENER", `"`)
+
+		if _, err := config.Load(config.Options{NoConfig: true}); err == nil {
+			t.Fatal("Load() succeeded for unterminated quote, want error")
+		}
+	})
 }
 
 func assertKeys(t *testing.T, name string, got []string, want []string) {

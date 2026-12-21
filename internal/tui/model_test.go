@@ -566,6 +566,7 @@ func TestAnimationLookaheadIsDroppedOnNavigation(t *testing.T) {
 		opts := bytesOptions(files, "anim.gif", "next.png")
 		opts.Preloaded = map[string]*media.Image{"anim.gif": img}
 		opts.LocalTransport = true
+		opts.SHMTransport = true
 		s := newBubbleSession(t, opts)
 
 		defer s.close()
@@ -600,7 +601,11 @@ func TestLocalTransportReadsUntouchedPNGFromDisk(t *testing.T) {
 	}
 
 	synctest.Test(t, func(t *testing.T) {
-		s := newBubbleSession(t, tui.Options{Paths: []string{shot, replaced}, LocalTransport: true})
+		s := newBubbleSession(t, tui.Options{
+			Paths:          []string{shot, replaced},
+			LocalTransport: true,
+			SHMTransport:   true,
+		})
 
 		defer s.close()
 
@@ -658,6 +663,7 @@ func TestDroppedSharedMemoryUploadsAreRemoved(t *testing.T) {
 			gate := make(chan struct{})
 			opts := slowOptions(t, func() { <-gate })
 			opts.LocalTransport = true
+			opts.SHMTransport = true
 			s := newBubbleSession(t, opts)
 
 			defer s.close()
@@ -685,6 +691,7 @@ func TestDroppedSharedMemoryUploadsAreRemoved(t *testing.T) {
 			gate := make(chan struct{})
 			opts := slowOptions(t, func() { <-gate })
 			opts.LocalTransport = true
+			opts.SHMTransport = true
 			s := newBubbleSession(t, opts)
 			s.resize(80, 30)
 			s.press("r", "q")
@@ -703,6 +710,7 @@ func TestDroppedSharedMemoryUploadsAreRemoved(t *testing.T) {
 			gate := make(chan struct{})
 			opts := slowOptions(t, func() { <-gate })
 			opts.LocalTransport = true
+			opts.SHMTransport = true
 
 			// Opaque pixels go to shared memory without being composited first.
 			img, err := opts.Loader(t.Context(), "wide.png")
@@ -4444,4 +4452,274 @@ func TestTrashFinishingWhileBrowsingDropsTheEntry(t *testing.T) {
 		requireContains(t, s.screen(), "open folder (1)")
 		requireMissing(t, s.screen(), "img01.png")
 	})
+}
+
+func TestInfoAndPickerDoNotCrashAtMinWidth(t *testing.T) {
+	for _, borderless := range []bool{false, true} {
+		name := "bordered"
+		w := 6
+
+		if borderless {
+			name = "borderless"
+			w = 4
+		}
+
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				opts := galleryOptions(2)
+				opts.StartBorderless = borderless
+
+				s := newBubbleSession(t, opts)
+				defer s.close()
+
+				s.resize(w, 10)
+				s.press("i")
+				_ = s.screen()
+				s.press("esc", "/")
+				_ = s.screen()
+			})
+		})
+	}
+}
+
+func TestTransformAndNavigationKeepChosenZoom(t *testing.T) {
+	t.Run("rotate preserves manual zoom", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			s := newBubbleSession(
+				t,
+				bytesOptions(
+					map[string][]byte{"tall.png": pngData(t, 40, 200, color.White)},
+					"tall.png",
+				),
+			)
+			defer s.close()
+
+			s.resize(80, 30)
+			s.press("1")
+			requireContains(t, s.footer(), "100%")
+
+			s.press("r")
+			requireContains(t, s.footer(), "200×40", "100%")
+		})
+	})
+
+	t.Run("start native applies only to first loaded image", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			raw := pngData(t, 800, 600, color.White)
+			opts := tui.Options{
+				Paths:       []string{"broken.png", "a.png", "b.png"},
+				StartNative: true,
+				Loader: func(ctx context.Context, path string) (*media.Image, error) {
+					if path == "broken.png" {
+						return nil, errLoad
+					}
+
+					return media.LoadBytes(ctx, path, raw)
+				},
+			}
+
+			s := newBubbleSession(t, opts)
+			defer s.close()
+
+			// First load fails so startNative remains armed for the first successful display.
+			s.resize(80, 30)
+			requireContains(t, s.screen(), "load failed")
+
+			s.press("]")
+			requireContains(t, s.footer(), "100%")
+
+			// Navigating to the next image uses fit-to-window instead of resetting to 100%.
+			s.press("]")
+			requireMissing(t, s.footer(), "100%")
+		})
+	})
+}
+
+func TestFileTransportWithoutSHMUploadsFileAndFallsBackToPNG(t *testing.T) {
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	shot := filepath.Join(dir, "a.png")
+	if err := os.WriteFile(shot, pngData(t, 60, 30, color.White), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	synctest.Test(t, func(t *testing.T) {
+		s := newBubbleSession(t, tui.Options{
+			Paths:          []string{shot},
+			LocalTransport: true,
+			SHMTransport:   false,
+		})
+		defer s.close()
+
+		raw := s.resize(80, 30)
+		if !fileUpload.MatchString(raw) {
+			t.Fatalf("expected file upload (t=f), got %q", raw)
+		}
+
+		rotated := s.press("r")
+		if sharedUpload.MatchString(rotated) {
+			t.Fatalf("unexpected shared memory upload when SHMTransport=false: %q", rotated)
+		}
+
+		if !uploadPayload.MatchString(rotated) {
+			t.Fatalf("expected chunked PNG upload fallback, got %q", rotated)
+		}
+	})
+}
+
+func TestPickerShowsMatchesOnShortTerminal(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s := newBubbleSession(t, galleryOptions(3))
+		defer s.close()
+
+		s.resize(12, 8)
+		s.press("/")
+
+		if sc := s.screen(); !strings.Contains(sc, "[1]") {
+			t.Fatalf("picker shows no match rows at 12x8:\n%s", sc)
+		}
+	})
+}
+
+func TestToggleMarkRejectsStdinAndNewlinePaths(t *testing.T) {
+	t.Run("stdin", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			img, err := media.LoadBytes(t.Context(), tui.StdinPath, pngData(t, 20, 20, color.White))
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			s := newBubbleSession(t, tui.Options{
+				Paths:     []string{tui.StdinPath},
+				Preloaded: map[string]*media.Image{tui.StdinPath: img},
+			})
+			defer s.close()
+
+			s.resize(80, 30)
+			s.press("s")
+
+			if len(s.marked()) != 0 {
+				t.Fatalf("stdin was marked: %v", s.marked())
+			}
+
+			requireContains(t, s.footer(), "cannot mark stdin")
+		})
+	})
+
+	t.Run("newline in path", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			bad := "/photos/bad\nname.png"
+
+			s := newBubbleSession(t, tui.Options{
+				Paths:  []string{bad},
+				Loader: stubLoader(map[string][2]int{bad: {20, 20}}),
+			})
+			defer s.close()
+
+			s.resize(80, 30)
+			s.press("s")
+
+			if len(s.marked()) != 0 {
+				t.Fatalf("newline path was marked: %v", s.marked())
+			}
+
+			requireContains(t, s.footer(), "cannot mark path with newline")
+		})
+	})
+}
+
+func TestFooterDoesNotSliceZoomOrTrashPromptAtNarrowWidths(t *testing.T) {
+	t.Run("zoom token not sliced", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			s := newBubbleSession(t, galleryOptions(1))
+			defer s.close()
+
+			s.resize(6, 10)
+
+			f := s.footer()
+			if strings.Contains(f, "20") && !strings.Contains(f, "20%") {
+				t.Fatalf("footer sliced zoom token: %q", f)
+			}
+		})
+	})
+
+	t.Run("trash prompt keeps confirmation affordance", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			s := newBubbleSession(t, tui.Options{
+				Paths: []string{"/photos/very-long-screenshot-name.png"},
+				Loader: stubLoader(
+					map[string][2]int{"/photos/very-long-screenshot-name.png": {200, 200}},
+				),
+				Trasher: func(context.Context, string) error { return nil },
+			})
+			defer s.close()
+
+			for _, w := range []int{12, 16, 20} {
+				s.resize(w, 10)
+				s.press("d")
+				requireContains(t, s.footer(), "? [y/n]")
+				s.press("n")
+			}
+		})
+	})
+}
+
+func TestWatchReloadsSymlinkTargetOnChange(t *testing.T) {
+	targetDir := t.TempDir()
+	linkDir := t.TempDir()
+	target := filepath.Join(targetDir, "target.png")
+	link := filepath.Join(linkDir, "live.png")
+
+	if err := os.WriteFile(target, pngData(t, 20, 10, color.White), 0o600); err != nil {
+		t.Fatalf("write image: %v", err)
+	}
+
+	if err := os.Symlink(target, link); err != nil {
+		t.Fatalf("symlink: %v", err)
+	}
+
+	watcher, err := sys.OpenWatcher(10 * time.Millisecond)
+	if err != nil {
+		t.Fatalf("create watcher: %v", err)
+	}
+
+	t.Cleanup(func() { _ = watcher.Close() })
+
+	s := newSession(t, tui.Options{Paths: []string{link}, Watcher: watcher})
+	deadline := time.After(10 * time.Second)
+
+	waitFooter := func(wants ...string) {
+		t.Helper()
+
+		for {
+			footer := s.footer()
+
+			if !slices.ContainsFunc(wants, func(want string) bool {
+				return !strings.Contains(footer, want)
+			}) {
+				return
+			}
+
+			select {
+			case msg := <-s.inbox:
+				s.handle(msg)
+			case <-deadline:
+				t.Fatalf("footer = %q, want %q", footer, wants)
+			}
+		}
+	}
+
+	s.handle(tea.WindowSizeMsg{Width: 160, Height: 30})
+	waitFooter("20×10")
+	s.handle(keyPress("W"))
+	waitFooter("WATCH")
+
+	if err := os.WriteFile(target, pngData(t, 44, 22, color.White), 0o600); err != nil {
+		t.Fatalf("rewrite image: %v", err)
+	}
+
+	waitFooter("44×22", "reloaded")
 }

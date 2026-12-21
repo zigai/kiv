@@ -179,7 +179,7 @@ func (v *viewer) dispatchMenu(action keymap.Action) tea.Cmd {
 		return nil
 	case keymap.ActionPickerToggleMark:
 		if entry, ok := v.menu.selected(); ok && entry.kind == menuEntryImage {
-			v.toggleMarkOf(entry.path)
+			return v.toggleMarkOf(entry.path)
 		}
 
 		return nil

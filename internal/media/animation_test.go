@@ -5,9 +5,11 @@ import (
 	"errors"
 	"image"
 	"image/color"
+	"image/color/palette"
 	"image/gif"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sync"
 	"testing"
 	"time"
@@ -375,4 +377,38 @@ func TestAnimatedAVIFStreamingAccess(t *testing.T) {
 	}
 
 	wg.Wait()
+}
+
+func TestGIFBudgetRejectsBeforeDecoding(t *testing.T) {
+	var buf bytes.Buffer
+
+	g := &gif.GIF{
+		Config: image.Config{
+			ColorModel: color.Palette(palette.Plan9),
+			Width:      12000,
+			Height:     12000,
+		},
+	}
+
+	for range 2 {
+		g.Image = append(g.Image, image.NewPaletted(image.Rect(0, 0, 4000, 4000), palette.Plan9))
+		g.Delay = append(g.Delay, 10)
+	}
+
+	if err := gif.EncodeAll(&buf, g); err != nil {
+		t.Fatal(err)
+	}
+
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+
+	if _, err := media.LoadBytes(t.Context(), "bomb.gif", buf.Bytes()); err == nil {
+		t.Fatal("over-budget GIF canvas was not rejected")
+	}
+
+	runtime.ReadMemStats(&after)
+
+	if got := after.TotalAlloc - before.TotalAlloc; got > 4<<20 {
+		t.Fatalf("%d byte GIF allocated %d MiB before rejection", buf.Len(), got>>20)
+	}
 }

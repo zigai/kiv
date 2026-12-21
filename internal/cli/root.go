@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 	"syscall"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/spf13/cobra"
@@ -121,6 +122,7 @@ type rootOptions struct {
 
 	settings viewerSettings // set once config and flags are resolved
 	cfg      config.Config  // loaded from config before starting the viewer
+	helpErr  error          // captures write errors from cobra's void HelpFunc
 }
 
 // Execute runs kiv with the process arguments and returns its exit code.
@@ -131,7 +133,17 @@ func Execute() int {
 	// Work that cannot be canceled must still yield to a second signal.
 	context.AfterFunc(ctx, stop)
 
-	cmd, err := newRootCommand().ExecuteContextC(ctx)
+	brokenPipe := make(chan os.Signal, 1)
+
+	signal.Notify(brokenPipe, unix.SIGPIPE)
+	defer signal.Stop(brokenPipe)
+
+	opts := new(rootOptions)
+
+	cmd, err := opts.command().ExecuteContextC(ctx)
+	if err == nil {
+		err = opts.helpErr
+	}
 
 	return renderError(cmd.ErrOrStderr(), cmd, err, colorEnabled(os.Stderr))
 }
@@ -152,7 +164,7 @@ func (o *rootOptions) command() *cobra.Command {
 		SilenceUsage:  true,
 		SilenceErrors: true,
 		CompletionOptions: cobra.CompletionOptions{
-			HiddenDefaultCmd: true,
+			DisableDefaultCmd: true,
 		},
 		PreRunE: func(cmd *cobra.Command, args []string) error {
 			if err := o.validate(cmd, args); err != nil {
@@ -186,6 +198,9 @@ func (o *rootOptions) command() *cobra.Command {
 		}
 
 		return defaultUsage(cmd)
+	})
+	rootCommand.SetHelpFunc(func(cmd *cobra.Command, _ []string) {
+		o.helpErr = renderRootHelp(cmd)
 	})
 
 	for name, values := range map[string][]string{
@@ -730,6 +745,25 @@ func renderError(errOut io.Writer, cmd *cobra.Command, err error, useColor bool)
 	_, _ = fmt.Fprintf(errOut, "%s %v\n\nUsage: %s\n\n%s\n", prefix, usageErr, cmd.UseLine(), hint)
 
 	return exitUsage
+}
+
+func renderRootHelp(cmd *cobra.Command) error {
+	text := cmd.Long
+	if text == "" {
+		text = cmd.Short
+	}
+
+	if trimmed := strings.TrimRightFunc(text, unicode.IsSpace); trimmed != "" {
+		if _, err := fmt.Fprintf(cmd.OutOrStdout(), "%s\n\n", trimmed); err != nil {
+			return fmt.Errorf("print help: %w", err)
+		}
+	}
+
+	if err := cmd.Usage(); err != nil {
+		return fmt.Errorf("print help: %w", err)
+	}
+
+	return nil
 }
 
 func colorEnabled(file *os.File) bool {

@@ -39,6 +39,7 @@ type Protocol int
 type TerminalCapabilities struct {
 	Protocol               Protocol
 	SupportsLocalTransport bool
+	SupportsSHMTransport   bool
 }
 
 func (p Protocol) String() string {
@@ -65,19 +66,24 @@ func ParseProtocol(s string) (Protocol, error) {
 }
 
 // ProbeTerminal resolves requested into the protocol to use on the terminal on
-// fd and reports whether the terminal can read shared memory uploads, asking
-// the terminal at most once. It consumes pending input on fd, so call it before
-// anything else reads the terminal.
+// fd and reports whether the terminal can read local files and shared memory
+// uploads, asking the terminal at most once. It consumes pending input on fd, so
+// call it before anything else reads the terminal.
 func ProbeTerminal(fd int, requested Protocol, framing Framing) TerminalCapabilities {
 	local := SupportsLocalTransport(framing)
 
 	switch requested {
 	case ProtocolHalfblock:
-		return TerminalCapabilities{Protocol: ProtocolHalfblock, SupportsLocalTransport: false}
+		return TerminalCapabilities{
+			Protocol:               ProtocolHalfblock,
+			SupportsLocalTransport: false,
+			SupportsSHMTransport:   false,
+		}
 	case ProtocolKitty:
 		return TerminalCapabilities{
 			Protocol:               ProtocolKitty,
-			SupportsLocalTransport: local && probeLocalTransport(fd),
+			SupportsLocalTransport: local,
+			SupportsSHMTransport:   local && shmDirWritable() && probeSHMTransport(fd),
 		}
 	case ProtocolAuto:
 	}
@@ -85,21 +91,29 @@ func ProbeTerminal(fd int, requested Protocol, framing Framing) TerminalCapabili
 	// Inside tmux, DetectTmux picks direct framing only when tmux itself
 	// handles Kitty images.
 	if os.Getenv("TMUX") != "" && framing == FramingDirect {
-		return TerminalCapabilities{Protocol: ProtocolKitty, SupportsLocalTransport: false}
+		return TerminalCapabilities{
+			Protocol:               ProtocolKitty,
+			SupportsLocalTransport: false,
+			SupportsSHMTransport:   false,
+		}
 	}
 
 	if !local {
 		return TerminalCapabilities{
 			Protocol:               probeProtocol(fd, framing),
 			SupportsLocalTransport: false,
+			SupportsSHMTransport:   false,
 		}
 	}
 
 	name, err := createSHMProbe()
 	if err != nil {
+		proto := probeProtocol(fd, framing)
+
 		return TerminalCapabilities{
-			Protocol:               probeProtocol(fd, framing),
-			SupportsLocalTransport: false,
+			Protocol:               proto,
+			SupportsLocalTransport: proto == ProtocolKitty,
+			SupportsSHMTransport:   false,
 		}
 	}
 
@@ -107,13 +121,21 @@ func ProbeTerminal(fd int, requested Protocol, framing Framing) TerminalCapabili
 	defer func() { _ = os.Remove(shmPath(name)) }()
 
 	resp := queryTerminal(fd, graphicsQuery+localProbeQuery(name), FramingDirect)
-	localOK := bytes.Contains(resp, []byte(localProbeOK))
+	shmOK := bytes.Contains(resp, []byte(localProbeOK))
 
-	if localOK || bytes.Contains(resp, []byte(graphicsOK)) {
-		return TerminalCapabilities{Protocol: ProtocolKitty, SupportsLocalTransport: localOK}
+	if shmOK || bytes.Contains(resp, []byte(graphicsOK)) {
+		return TerminalCapabilities{
+			Protocol:               ProtocolKitty,
+			SupportsLocalTransport: true,
+			SupportsSHMTransport:   shmOK,
+		}
 	}
 
-	return TerminalCapabilities{Protocol: ProtocolHalfblock, SupportsLocalTransport: false}
+	return TerminalCapabilities{
+		Protocol:               ProtocolHalfblock,
+		SupportsLocalTransport: false,
+		SupportsSHMTransport:   false,
+	}
 }
 
 func ParseProtocolResponse(resp []byte) Protocol {
