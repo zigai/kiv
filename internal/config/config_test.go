@@ -35,17 +35,18 @@ func TestLoadDefaultsWhenNoFilesExist(t *testing.T) {
 	}
 
 	wantViewer := config.ViewerConfig{
-		BG:          "dark",
-		Protocol:    "auto",
-		Borderless:  false,
-		Native:      false,
-		Compare:     false,
-		Watch:       false,
-		Autoplay:    true,
-		ResizePopup: true,
-		ZoomStep:    1.1,
-		PanStep:     6.0,
-		FinePanStep: 1.0,
+		BG:              "dark",
+		Protocol:        "auto",
+		Borderless:      false,
+		Native:          false,
+		Compare:         false,
+		Watch:           false,
+		Autoplay:        true,
+		ResizePopup:     true,
+		ZoomStep:        1.1,
+		PanStep:         6.0,
+		FinePanStep:     1.0,
+		ZoomPopupHeight: 90,
 	}
 	if cfg.Viewer != wantViewer {
 		t.Fatalf("viewer = %+v, want %+v", cfg.Viewer, wantViewer)

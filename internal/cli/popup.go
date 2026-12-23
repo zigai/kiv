@@ -26,8 +26,9 @@ type tmuxPopupState struct {
 }
 
 type tmuxPopupResizer struct {
-	paneID string
-	run    tmuxCommandFunc
+	paneID     string
+	zoomHeight int
+	run        tmuxCommandFunc
 }
 
 func runTmuxCommand(ctx context.Context, args ...string) ([]byte, error) {
@@ -41,8 +42,9 @@ func runTmuxCommand(ctx context.Context, args ...string) ([]byte, error) {
 
 func newTmuxPopupResizer(
 	paneID string,
+	zoomHeight int,
 	run tmuxCommandFunc,
-) func(ctx context.Context, imgW int, imgH int, borderless bool) {
+) func(ctx context.Context, imgW int, imgH int, zoom float64, borderless bool) {
 	if paneID == "" {
 		return nil
 	}
@@ -51,12 +53,18 @@ func newTmuxPopupResizer(
 		run = runTmuxCommand
 	}
 
-	r := tmuxPopupResizer{paneID: paneID, run: run}
+	r := tmuxPopupResizer{paneID: paneID, zoomHeight: zoomHeight, run: run}
 
 	return r.resize
 }
 
-func (r tmuxPopupResizer) resize(ctx context.Context, imgW int, imgH int, borderless bool) {
+func (r tmuxPopupResizer) resize(
+	ctx context.Context,
+	imgW int,
+	imgH int,
+	zoom float64,
+	borderless bool,
+) {
 	if imgW <= 0 || imgH <= 0 || ctx.Err() != nil {
 		return
 	}
@@ -71,7 +79,15 @@ func (r tmuxPopupResizer) resize(ctx context.Context, imgW int, imgH int, border
 		chromeCols, chromeRows = 0, 0
 	}
 
-	wantW, wantH, err := fitPopupSize(state.windowSpec, imgW, imgH, chromeCols, chromeRows)
+	wantW, wantH, err := fitPopupSize(
+		state.windowSpec,
+		imgW,
+		imgH,
+		zoom,
+		r.zoomHeight,
+		chromeCols,
+		chromeRows,
+	)
 	if err != nil || (wantW == state.width && wantH == state.height) || ctx.Err() != nil {
 		return
 	}

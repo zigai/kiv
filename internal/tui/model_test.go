@@ -2631,6 +2631,7 @@ func TestPopupResizeAdaptsOnNavigateRotateAndBorderless(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		type resizeCall struct {
 			w, h       int
+			zoom       float64
 			borderless bool
 		}
 
@@ -2640,8 +2641,8 @@ func TestPopupResizeAdaptsOnNavigateRotateAndBorderless(t *testing.T) {
 			"/a.png": pngData(t, 16, 4, color.RGBA{R: 255, A: 255}),
 			"/b.png": pngData(t, 4, 12, color.RGBA{G: 255, A: 255}),
 		}, "/a.png", "/b.png")
-		opts.ResizePopup = func(_ context.Context, w int, h int, borderless bool) {
-			calls = append(calls, resizeCall{w: w, h: h, borderless: borderless})
+		opts.ResizePopup = func(_ context.Context, w int, h int, zoom float64, borderless bool) {
+			calls = append(calls, resizeCall{w: w, h: h, zoom: zoom, borderless: borderless})
 		}
 
 		s := newBubbleSession(t, opts)
@@ -2649,28 +2650,28 @@ func TestPopupResizeAdaptsOnNavigateRotateAndBorderless(t *testing.T) {
 
 		s.resize(80, 24)
 
-		if len(calls) != 1 || calls[0] != (resizeCall{w: 16, h: 4, borderless: false}) {
+		if len(calls) != 1 || calls[0] != (resizeCall{w: 16, h: 4, zoom: 0, borderless: false}) {
 			t.Fatalf("initial calls = %+v, want 16x4 framed", calls)
 		}
 
 		// Navigating to a portrait image resizes to its aspect ratio.
 		s.press("]")
 
-		if len(calls) != 2 || calls[1] != (resizeCall{w: 4, h: 12, borderless: false}) {
+		if len(calls) != 2 || calls[1] != (resizeCall{w: 4, h: 12, zoom: 0, borderless: false}) {
 			t.Fatalf("after next calls = %+v, want 4x12 framed", calls)
 		}
 
 		// Rotating swaps dimensions and adapts the popup.
 		s.press("r")
 
-		if len(calls) != 3 || calls[2] != (resizeCall{w: 12, h: 4, borderless: false}) {
+		if len(calls) != 3 || calls[2] != (resizeCall{w: 12, h: 4, zoom: 0, borderless: false}) {
 			t.Fatalf("after rotate calls = %+v, want 12x4 framed", calls)
 		}
 
 		// Toggling borderless passes the updated borderless state.
 		s.press("tab")
 
-		if len(calls) != 4 || calls[3] != (resizeCall{w: 12, h: 4, borderless: true}) {
+		if len(calls) != 4 || calls[3] != (resizeCall{w: 12, h: 4, zoom: 0, borderless: true}) {
 			t.Fatalf("after borderless calls = %+v, want 12x4 borderless", calls)
 		}
 
@@ -2679,6 +2680,19 @@ func TestPopupResizeAdaptsOnNavigateRotateAndBorderless(t *testing.T) {
 
 		if len(calls) != 4 {
 			t.Fatalf("compare flip should not resize popup: calls = %+v", calls)
+		}
+
+		// A manual zoom reports its scale, and fitting again clears it.
+		s.press("1")
+
+		if len(calls) != 5 || calls[4].zoom != 1 {
+			t.Fatalf("after native calls = %+v, want zoom 1", calls)
+		}
+
+		s.press("0")
+
+		if len(calls) != 6 || calls[5].zoom != 0 {
+			t.Fatalf("after fit calls = %+v, want zoom 0", calls)
 		}
 	})
 }
@@ -2692,7 +2706,7 @@ func TestPopupResizeCancelsSupersededRequest(t *testing.T) {
 			"/a.png": pngData(t, 16, 4, color.RGBA{R: 255, A: 255}),
 			"/b.png": pngData(t, 4, 12, color.RGBA{G: 255, A: 255}),
 		}, "/a.png", "/b.png")
-		opts.ResizePopup = func(ctx context.Context, w int, _ int, _ bool) {
+		opts.ResizePopup = func(ctx context.Context, w int, _ int, _ float64, _ bool) {
 			if w == 16 {
 				close(firstStarted)
 				<-ctx.Done()

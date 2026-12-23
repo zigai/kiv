@@ -73,7 +73,7 @@ type Options struct {
 	Opener             func(context.Context, string) error
 	ClipboardCopy      func(context.Context, []byte) error
 	Trasher            func(context.Context, string) error
-	ResizePopup        func(ctx context.Context, imgW int, imgH int, borderless bool)
+	ResizePopup        func(ctx context.Context, imgW int, imgH int, zoom float64, borderless bool)
 	Watcher            *sys.Watcher // created on demand when nil; a given watcher is not closed
 
 	// Discover orders the images of a directory opened from the footer, and
@@ -185,7 +185,7 @@ type viewer struct {
 	opener        func(context.Context, string) error
 	clipboardCopy func(context.Context, []byte) error
 	trasher       func(context.Context, string) error
-	resizePopup   func(context.Context, int, int, bool)
+	resizePopup   func(context.Context, int, int, float64, bool)
 	listDir       func(context.Context, string, media.DiscoverOptions) (media.DirectoryListing, error)
 	discover      media.DiscoverOptions
 	resizeCancel  context.CancelFunc
@@ -689,10 +689,16 @@ func (v *viewer) requestPopupResize(imgW int, imgH int) tea.Cmd {
 	resize := v.resizePopup
 	borderless := v.borderless
 
+	// Fit modes derive their scale from the canvas, so only a manual zoom sizes the popup.
+	var zoom float64
+	if v.vp.FitMode == viewport.FitNone {
+		zoom = v.vp.Scale
+	}
+
 	return func() tea.Msg {
 		defer cancel()
 
-		resize(ctx, imgW, imgH, borderless)
+		resize(ctx, imgW, imgH, zoom, borderless)
 
 		return nil
 	}

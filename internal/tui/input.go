@@ -97,9 +97,21 @@ func (v *viewer) adjustView(adjust func(*viewport.State)) tea.Cmd {
 		return nil
 	}
 
-	adjust(&v.vp)
+	return v.changeView(func() { adjust(&v.vp) })
+}
 
-	return v.emit(v.placeSequence())
+// changeView redraws after a viewport change and resizes the popup if the zoom changed.
+func (v *viewer) changeView(change func()) tea.Cmd {
+	scale, mode := v.vp.Scale, v.vp.FitMode
+
+	change()
+
+	place := v.emit(v.placeSequence())
+	if v.vp.Scale == scale && v.vp.FitMode == mode {
+		return place
+	}
+
+	return tea.Batch(place, v.requestPopupResize(v.vp.ImageW, v.vp.ImageH))
 }
 
 func (v *viewer) zoomBy(factor float64) tea.Cmd {

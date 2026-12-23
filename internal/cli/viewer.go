@@ -129,7 +129,7 @@ func (o *rootOptions) view(
 	opts.MaxUploadBytes = tmux.MaxImageBytes
 
 	if o.resizePopup && tmux.PopupPane != "" {
-		opts.ResizePopup = newTmuxPopupResizer(tmux.PopupPane, nil)
+		opts.ResizePopup = newTmuxPopupResizer(tmux.PopupPane, o.cfg.Viewer.ZoomPopupHeight, nil)
 	}
 
 	caps := kitty.ProbeTerminal(fd, opts.Protocol, opts.Framing)

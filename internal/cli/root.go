@@ -222,7 +222,12 @@ func (o *rootOptions) addViewerFlags(flags *pflag.FlagSet) {
 	flags.BoolVarP(&o.watch, "watch", "w", false, "Reload image when file changes")
 	flags.BoolVarP(&o.printMarked, "output", "o", false, "Print marked paths to stdout on exit")
 	flags.BoolVar(&o.borderless, "borderless", false, "Hide border and footer on startup")
-	flags.BoolVar(&o.resizePopup, "resize-popup", true, "Resize tmux popup to match each image")
+	flags.BoolVar(
+		&o.resizePopup,
+		"resize-popup",
+		true,
+		"Resize tmux popup to match each image and zoom",
+	)
 	flags.BoolVar(&o.native, "native", false, "Start at 1:1 native pixel zoom")
 	flags.BoolVarP(&o.compare, "compare", "c", false, "Start with before/after compare armed")
 	flags.StringVar(&o.background, "bg", "dark", "Set background")
@@ -575,7 +580,7 @@ func (o *rootOptions) printFitSize(cmd *cobra.Command, args []string, stdinData 
 		return fmt.Errorf("read image dimensions: %w", err)
 	}
 
-	w, h, err := fitPopupSize(o.fitSize, imgW, imgH, chromeCols, chromeRows)
+	w, h, err := fitPopupSize(o.fitSize, imgW, imgH, 0, 0, chromeCols, chromeRows)
 	if err != nil {
 		return err
 	}
@@ -622,6 +627,8 @@ func fitPopupSize(
 	spec string,
 	imgW int,
 	imgH int,
+	zoom float64,
+	zoomHeight int,
 	chromeCols int,
 	chromeRows int,
 ) (int, int, error) {
@@ -653,6 +660,12 @@ func fitPopupSize(
 
 	popupW := max(min(maxW, minPopupCols), canvasW+chromeCols)
 	popupH := max(min(maxH, minPopupRows), canvasH+chromeRows)
+
+	// Zooming past the fitted canvas jumps straight to the zoomed size, so
+	// further zoom steps do not resize the popup again.
+	if float64(imgW)*zoom > float64(canvasW*cellW) || float64(imgH)*zoom > float64(canvasH*cellH) {
+		return maxW, min(maxH, max(popupH, termRows*zoomHeight/100)), nil
+	}
 
 	return min(maxW, popupW), min(maxH, popupH), nil
 }

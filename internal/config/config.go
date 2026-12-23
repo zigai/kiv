@@ -22,12 +22,14 @@ const (
 
 	ThemeTerminal = "terminal"
 
-	defaultZoomStep    = 1.1
-	defaultPanStep     = 6.0
-	defaultFinePanStep = 1.0
-	maxANSIColor       = 255
-	shortHexLen        = 3
-	longHexLen         = 6
+	defaultZoomStep        = 1.1
+	defaultPanStep         = 6.0
+	defaultFinePanStep     = 1.0
+	defaultZoomPopupHeight = 90
+	maxPercent             = 100
+	maxANSIColor           = 255
+	shortHexLen            = 3
+	longHexLen             = 6
 
 	// configDirPerm keeps the config directory traversable so other tools can
 	// reach the file while the file itself keeps its own mode.
@@ -40,6 +42,7 @@ var (
 	errNotFinite         = errors.New("must be a finite number")
 	errZoomStepTooSmall  = errors.New("must be greater than 1")
 	errNotPositive       = errors.New("must be greater than 0")
+	errNotPercent        = errors.New("must be between 1 and 100")
 	errBlankOpener       = errors.New("opener command must not be empty")
 	errUnterminatedQuote = errors.New("unterminated quote in environment list")
 	errEnvCommaSeparator = errors.New(
@@ -77,8 +80,11 @@ type ViewerConfig struct {
 	Autoplay    bool    `toml:"autoplay"`
 	ResizePopup bool    `toml:"resize_popup"`
 	ZoomStep    float64 `toml:"zoom_step"`
-	PanStep     float64 `toml:"pan_step"`
-	FinePanStep float64 `toml:"fine_pan_step"`
+	// ZoomPopupHeight is the tmux popup height after zooming in, in percent of
+	// the terminal height.
+	ZoomPopupHeight int     `toml:"zoom_popup_height"`
+	PanStep         float64 `toml:"pan_step"`
+	FinePanStep     float64 `toml:"fine_pan_step"`
 }
 
 type GalleryConfig struct {
@@ -146,17 +152,18 @@ func IsTerminalBG(bg string) bool {
 
 func (c *Config) SetDefaults() {
 	c.Viewer = ViewerConfig{
-		BG:          "dark",
-		Protocol:    "auto",
-		Borderless:  false,
-		Native:      false,
-		Compare:     false,
-		Watch:       false,
-		Autoplay:    true,
-		ResizePopup: true,
-		ZoomStep:    defaultZoomStep,
-		PanStep:     defaultPanStep,
-		FinePanStep: defaultFinePanStep,
+		BG:              "dark",
+		Protocol:        "auto",
+		Borderless:      false,
+		Native:          false,
+		Compare:         false,
+		Watch:           false,
+		Autoplay:        true,
+		ResizePopup:     true,
+		ZoomStep:        defaultZoomStep,
+		PanStep:         defaultPanStep,
+		FinePanStep:     defaultFinePanStep,
+		ZoomPopupHeight: defaultZoomPopupHeight,
 	}
 	c.Gallery = GalleryConfig{
 		Recursive: false,
@@ -230,6 +237,7 @@ func (c *Config) ValidateWith(meta *strata.Metadata) error {
 	check("viewer.zoom_step", validateZoomStep(c.Viewer.ZoomStep))
 	check("viewer.pan_step", validatePositive(c.Viewer.PanStep))
 	check("viewer.fine_pan_step", validatePositive(c.Viewer.FinePanStep))
+	check("viewer.zoom_popup_height", validatePercent(c.Viewer.ZoomPopupHeight))
 
 	if len(c.Actions.Opener) > 0 && strings.TrimSpace(c.Actions.Opener[0]) == "" {
 		openerErr := errBlankOpener
@@ -303,6 +311,14 @@ func validatePositive(v float64) error {
 
 	if v <= 0 {
 		return errNotPositive
+	}
+
+	return nil
+}
+
+func validatePercent(v int) error {
+	if v < 1 || v > maxPercent {
+		return errNotPercent
 	}
 
 	return nil

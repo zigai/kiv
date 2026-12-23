@@ -431,9 +431,9 @@ func (v *viewer) zoomAt(factor float64, mouse tea.Mouse) tea.Cmd {
 		return nil
 	}
 
-	v.vp.ZoomBy(factor, mouse.X-v.canvasInset(), mouse.Y-v.canvasInset())
-
-	return v.emit(v.placeSequence())
+	return v.changeView(func() {
+		v.vp.ZoomBy(factor, mouse.X-v.canvasInset(), mouse.Y-v.canvasInset())
+	})
 }
 
 func (v *viewer) canvasClick(mouse tea.Mouse) tea.Cmd {
