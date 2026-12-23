@@ -1606,6 +1606,32 @@ func TestTrashFollowsTheConfirmedImage(t *testing.T) {
 	})
 }
 
+func TestTrashingTheLastMarkedImageQuitsWithoutOutput(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		opts := galleryOptions(1)
+		opts.Trasher = func(context.Context, string) error { return nil }
+		s := newBubbleSession(t, opts)
+		s.resize(100, 30)
+
+		s.press("s")
+
+		if got := s.marked(); !slices.Equal(got, opts.Paths) {
+			t.Fatalf("marked = %v, want %v", got, opts.Paths)
+		}
+
+		s.press("d", "y")
+		s.settle()
+
+		if !s.quit {
+			t.Fatal("trashing the last image did not quit")
+		}
+
+		if got := s.marked(); len(got) != 0 {
+			t.Fatalf("marked = %v after trashing the last image, want none", got)
+		}
+	})
+}
+
 func TestCopyImageUsesTransformedPixels(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		opts := bytesOptions(map[string][]byte{"a.png": pngData(t, 30, 10, color.White)}, "a.png")

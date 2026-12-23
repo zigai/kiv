@@ -135,7 +135,7 @@ func (v *viewer) startFrameEncode(key uploadKey) tea.Cmd {
 	}
 
 	id := v.allocateKittyID()
-	v.encodes[target] = struct{}{}
+	v.encodes[target] = id
 	encoder := v.encoder
 
 	return func() tea.Msg {
@@ -178,6 +178,12 @@ func (v *viewer) kittyIDInUse(id uint32) bool {
 
 	for _, upload := range v.uploads {
 		if upload.id == id {
+			return true
+		}
+	}
+
+	for _, used := range v.encodes {
+		if used == id {
 			return true
 		}
 	}

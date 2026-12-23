@@ -179,6 +179,8 @@ func (v *viewer) handleLoaded(msg imageLoadedMsg) tea.Cmd {
 		if msg.err == nil {
 			v.storeDecoded(msg.path, msg.img)
 		}
+	} else if msg.err == nil {
+		v.closeStaleImage(msg.img)
 	}
 
 	switch {
@@ -272,9 +274,12 @@ func (v *viewer) reload() tea.Cmd {
 		syncVP = &current
 	}
 
+	var replaced *media.Image
+
 	if entry, ok := v.decoded[path]; ok {
 		delete(v.decoded, path)
-		v.closeImageIfIdle(entry.img)
+
+		replaced = entry.img
 	}
 
 	delete(v.inFlight, path)
@@ -282,6 +287,9 @@ func (v *viewer) reload() tea.Cmd {
 	remove := v.deleteUploads(path)
 	show := v.showCurrent(syncVP)
 	v.reloading = true
+
+	// showCurrent has replaced the active image by now.
+	v.closeImageIfIdle(replaced)
 
 	return tea.Batch(remove, show)
 }
@@ -374,6 +382,16 @@ func (v *viewer) storeDecoded(path string, img *media.Image) {
 		delete(v.decoded, oldest)
 		v.closeImageIfIdle(evicted)
 	}
+}
+
+func (v *viewer) closeStaleImage(img *media.Image) {
+	for _, entry := range v.decoded {
+		if entry.img == img {
+			return
+		}
+	}
+
+	v.closeImageIfIdle(img)
 }
 
 func (v *viewer) closeImageIfIdle(img *media.Image) {

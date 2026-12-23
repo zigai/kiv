@@ -96,6 +96,39 @@ func TestPanClampsWithinImageBounds(t *testing.T) {
 	}
 }
 
+func TestPanCellsIgnoresNonFiniteDeltas(t *testing.T) {
+	for name, delta := range map[string]float64{
+		"nan":     math.NaN(),
+		"inf":     math.Inf(1),
+		"neg inf": math.Inf(-1),
+	} {
+		for axis, args := range map[string][2]float64{
+			"cols": {delta, 0},
+			"rows": {0, delta},
+		} {
+			t.Run(name+" "+axis, func(t *testing.T) {
+				vp := viewport.New(2000, 1200, 80, 30, 10, 20)
+				vp.SetNative()
+				vp.PanCells(-10, -5)
+
+				before := vp
+
+				vp.PanCells(args[0], args[1])
+
+				if vp != before {
+					t.Fatalf(
+						"state changed by PanCells(%v, %v): got %+v, want %+v",
+						args[0],
+						args[1],
+						vp,
+						before,
+					)
+				}
+			})
+		}
+	}
+}
+
 func TestExtremeZoomNeverProducesZeroCrop(t *testing.T) {
 	vp := viewport.New(100, 100, 80, 40, 10, 20)
 	for range 40 {

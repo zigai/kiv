@@ -288,7 +288,9 @@ func (s *State) ZoomCenter(factor float64) {
 // PanCells shifts the viewport by (dCols, dRows) in terminal cells. Positive
 // values move the camera right/down across the image.
 func (s *State) PanCells(dCols float64, dRows float64) {
-	if s.Scale <= 0 {
+	if s.Scale <= 0 ||
+		math.IsNaN(dCols) || math.IsInf(dCols, 0) ||
+		math.IsNaN(dRows) || math.IsInf(dRows, 0) {
 		return
 	}
 

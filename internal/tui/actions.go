@@ -399,11 +399,18 @@ func (v *viewer) handleTrashResult(msg trashResultMsg) tea.Cmd {
 		v.removeFromGallery(index)
 	}
 
+	// The trashed image is no longer shown, which lets forgetFile close it.
+	if entry, ok := v.decoded[msg.path]; ok && entry.img == v.active {
+		v.active = nil
+	}
+
+	forget := v.forgetFile(msg.path)
+
 	if len(v.paths) == 0 {
 		return v.quit()
 	}
 
-	cmds := []tea.Cmd{v.forgetFile(msg.path), v.setStatus("trashed " + filepath.Base(msg.path))}
+	cmds := []tea.Cmd{forget, v.setStatus("trashed " + filepath.Base(msg.path))}
 
 	if v.overlay == overlayMenu {
 		before := v.menu.lastRect
@@ -439,7 +446,12 @@ func (v *viewer) handleTrashResult(msg trashResultMsg) tea.Cmd {
 func (v *viewer) forgetFile(path string) tea.Cmd {
 	v.setMarked(path, false)
 	delete(v.preloaded, path)
-	delete(v.decoded, path)
+
+	if entry, ok := v.decoded[path]; ok {
+		delete(v.decoded, path)
+		v.closeImageIfIdle(entry.img)
+	}
+
 	delete(v.inFlight, path)
 	delete(v.transforms, path)
 

@@ -205,7 +205,7 @@ type viewer struct {
 	useClock    uint64
 
 	encoder      frameEncoder
-	encodes      map[encodeTarget]struct{} // frames being prepared for upload
+	encodes      map[encodeTarget]uint32 // frames being prepared for upload
 	uploads      map[uploadKey]*gpuUpload
 	nextKittyID  uint32
 	activeID     uint32
@@ -354,7 +354,7 @@ func NewModel(ctx context.Context, opts Options) Model {
 			maxUploadBytes:     opts.MaxUploadBytes,
 			shared:             &sharedPixels{paths: make(map[string]struct{})},
 		},
-		encodes:        make(map[encodeTarget]struct{}),
+		encodes:        make(map[encodeTarget]uint32),
 		uploads:        make(map[uploadKey]*gpuUpload),
 		watcher:        opts.Watcher,
 		keys:           keys,

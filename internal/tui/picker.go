@@ -96,7 +96,7 @@ func (p *picker) move(delta int) {
 
 func (p *picker) wrap(delta int) {
 	if count := len(p.matches); count > 0 {
-		p.cursor = (p.cursor + delta + count) % count
+		p.cursor = ((p.cursor+delta)%count + count) % count
 	}
 }
 
