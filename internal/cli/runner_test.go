@@ -280,8 +280,8 @@ func TestRunnerDrivesTheViewer(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	out = run.output.waitFor(t, offset, "┌"+strings.Repeat("─", 98)+"┐")
-	run.output.waitFor(t, offset, "a=p,i=2")
+	run.output.waitFor(t, offset, "┌"+strings.Repeat("─", 98)+"┐")
+	out = run.output.waitFor(t, offset, "a=p,i=2")
 	requireOrder(t, out[offset:], "\x1b[30;1H")
 
 	offset = run.press(t, "h")
