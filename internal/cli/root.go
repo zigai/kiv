@@ -1,7 +1,6 @@
 package cli
 
 import (
-	"bytes"
 	"context"
 	"encoding/base64"
 	"errors"
@@ -185,21 +184,10 @@ func (o *rootOptions) command() *cobra.Command {
 	o.addActionFlags(rootCommand.Flags())
 	rootCommand.MarkFlagsMutuallyExclusive(flagFitSize, flagThumb)
 	naja.SetFlagGroupOrder(rootCommand, "Viewer", "Gallery", "Config", "Actions")
-	naja.Apply(rootCommand)
+	naja.Apply(rootCommand, naja.WithHelpError(func(err error) {
+		o.helpErr = fmt.Errorf("print help: %w", err)
+	}))
 	naja.SetFlagGroup(rootCommand.PersistentFlags().Lookup("help"), "Actions")
-	renderHelp := rootCommand.HelpFunc()
-	rootCommand.SetHelpFunc(func(cmd *cobra.Command, args []string) {
-		var buf bytes.Buffer
-
-		orig := cmd.OutOrStdout()
-		cmd.SetOut(&buf)
-		renderHelp(cmd, args)
-		cmd.SetOut(orig)
-
-		if _, err := io.WriteString(orig, buf.String()); err != nil {
-			o.helpErr = fmt.Errorf("print help: %w", err)
-		}
-	})
 	rootCommand.SetFlagErrorFunc(func(_ *cobra.Command, err error) error {
 		if errors.Is(err, pflag.ErrHelp) {
 			return usageError{err: errUnknownHelpShorthand}
