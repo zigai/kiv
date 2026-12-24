@@ -78,21 +78,9 @@ func TestHelpGroupsCoverEveryFlag(t *testing.T) {
 	cmd := newRootCommand()
 	cmd.InitDefaultHelpFlag()
 
-	grouped := make(map[string]bool)
-
-	for _, group := range rootFlagGroups {
-		for _, name := range group.names {
-			if grouped[name] {
-				t.Errorf("flag --%s listed in multiple help groups", name)
-			}
-
-			grouped[name] = true
-		}
-	}
-
 	visit := func(f *pflag.Flag) {
-		if !f.Hidden && !grouped[f.Name] {
-			t.Errorf("visible flag --%s is missing from rootFlagGroups", f.Name)
+		if !f.Hidden && len(f.Annotations["naja.flag_group"]) == 0 {
+			t.Errorf("visible flag --%s is missing a help group annotation", f.Name)
 		}
 	}
 	cmd.Flags().VisitAll(visit)

@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"errors"
@@ -14,11 +15,11 @@ import (
 	"strconv"
 	"strings"
 	"syscall"
-	"unicode"
 	"unicode/utf8"
 
 	"github.com/spf13/cobra"
 	"github.com/spf13/pflag"
+	"github.com/zigai/naja"
 	"golang.org/x/sys/unix"
 
 	"github.com/zigai/kiv/internal/config"
@@ -178,29 +179,33 @@ func (o *rootOptions) command() *cobra.Command {
 
 	// Cobra would otherwise bind -h on every command.
 	rootCommand.PersistentFlags().Bool("help", false, "Show help")
+
+	o.addViewerFlags(rootCommand.Flags())
+	o.addConfigFlags(rootCommand.Flags())
+	o.addActionFlags(rootCommand.Flags())
+	rootCommand.MarkFlagsMutuallyExclusive(flagFitSize, flagThumb)
+	naja.SetFlagGroupOrder(rootCommand, "Viewer", "Gallery", "Config", "Actions")
+	naja.Apply(rootCommand)
+	naja.SetFlagGroup(rootCommand.PersistentFlags().Lookup("help"), "Actions")
+	renderHelp := rootCommand.HelpFunc()
+	rootCommand.SetHelpFunc(func(cmd *cobra.Command, args []string) {
+		var buf bytes.Buffer
+
+		orig := cmd.OutOrStdout()
+		cmd.SetOut(&buf)
+		renderHelp(cmd, args)
+		cmd.SetOut(orig)
+
+		if _, err := io.WriteString(orig, buf.String()); err != nil {
+			o.helpErr = fmt.Errorf("print help: %w", err)
+		}
+	})
 	rootCommand.SetFlagErrorFunc(func(_ *cobra.Command, err error) error {
 		if errors.Is(err, pflag.ErrHelp) {
 			return usageError{err: errUnknownHelpShorthand}
 		}
 
 		return usageError{err: err}
-	})
-
-	o.addViewerFlags(rootCommand.Flags())
-	o.addConfigFlags(rootCommand.Flags())
-	o.addActionFlags(rootCommand.Flags())
-	rootCommand.MarkFlagsMutuallyExclusive(flagFitSize, flagThumb)
-
-	defaultUsage := rootCommand.UsageFunc()
-	rootCommand.SetUsageFunc(func(cmd *cobra.Command) error {
-		if cmd == rootCommand {
-			return renderRootUsage(cmd)
-		}
-
-		return defaultUsage(cmd)
-	})
-	rootCommand.SetHelpFunc(func(cmd *cobra.Command, _ []string) {
-		o.helpErr = renderRootHelp(cmd)
 	})
 
 	for name, values := range map[string][]string{
@@ -242,6 +247,9 @@ func (o *rootOptions) addViewerFlags(flags *pflag.FlagSet) {
 	setMetavar(flags, "protocol", "<auto|kitty|halfblock>")
 	setMetavar(flags, "sort", "<name|mtime|size|none>")
 	setMetavar(flags, flagIndex, "<n>")
+	setFlagGroup(flags, "Viewer",
+		"watch", "output", "borderless", "resize-popup", "native", "compare", "bg", "protocol")
+	setFlagGroup(flags, "Gallery", "recursive", "sort", "reverse", flagIndex, "no-gallery")
 }
 
 func (o *rootOptions) addConfigFlags(flags *pflag.FlagSet) {
@@ -251,6 +259,7 @@ func (o *rootOptions) addConfigFlags(flags *pflag.FlagSet) {
 	flags.BoolVar(&o.listKeys, flagListKeys, false, "List all keybinding actions and active keys")
 
 	setMetavar(flags, flagConfig, "<path>")
+	setFlagGroup(flags, "Config", flagConfig, flagNoConfig, flagInitConfig, flagListKeys)
 }
 
 func (o *rootOptions) addActionFlags(flags *pflag.FlagSet) {
@@ -272,6 +281,22 @@ func (o *rootOptions) addActionFlags(flags *pflag.FlagSet) {
 	setMetavar(flags, flagFitSize, "<cols>x<rows>")
 	setMetavar(flags, flagThumb, "<px>")
 	setMetavar(flags, flagCompletion, "<bash|zsh|fish>")
+	setFlagGroup(flags, "Actions", flagFitSize, flagThumb, flagCompletion, "version")
+}
+
+func setMetavar(flags *pflag.FlagSet, name string, metavar string) {
+	flag := flags.Lookup(name)
+	if flag == nil {
+		panic("unknown flag --" + name)
+	}
+
+	naja.SetMetavar(flag, metavar)
+}
+
+func setFlagGroup(flags *pflag.FlagSet, group string, names ...string) {
+	for _, name := range names {
+		naja.SetFlagGroup(flags.Lookup(name), group)
+	}
 }
 
 // validate rejects every invalid invocation before any input is read.
@@ -758,25 +783,6 @@ func renderError(errOut io.Writer, cmd *cobra.Command, err error, useColor bool)
 	_, _ = fmt.Fprintf(errOut, "%s %v\n\nUsage: %s\n\n%s\n", prefix, usageErr, cmd.UseLine(), hint)
 
 	return exitUsage
-}
-
-func renderRootHelp(cmd *cobra.Command) error {
-	text := cmd.Long
-	if text == "" {
-		text = cmd.Short
-	}
-
-	if trimmed := strings.TrimRightFunc(text, unicode.IsSpace); trimmed != "" {
-		if _, err := fmt.Fprintf(cmd.OutOrStdout(), "%s\n\n", trimmed); err != nil {
-			return fmt.Errorf("print help: %w", err)
-		}
-	}
-
-	if err := cmd.Usage(); err != nil {
-		return fmt.Errorf("print help: %w", err)
-	}
-
-	return nil
 }
 
 func colorEnabled(file *os.File) bool {
